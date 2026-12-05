@@ -1,0 +1,1165 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14212B">
+<title>Objekt-Trainer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #E9EDF0;
+    --surface: #FFFFFF;
+    --ink: #14212B;
+    --muted: #5D6B77;
+    --line: #CDD5DC;
+    --track: #D9E0E6;
+    --focus: #2D55D8;
+    --danger: #B3261E;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Archivo", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 16px;
+    line-height: 1.45;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+  .app {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 14px 14px calc(32px + env(safe-area-inset-bottom));
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+  .stage, .panel, .classes, .bars, .cls { grid-template-columns: minmax(0, 1fr); }
+  .top { display: grid; gap: 2px; }
+  h1 {
+    margin: 0;
+    font-size: 27px;
+    line-height: 1.1;
+    font-weight: 800;
+    font-stretch: 125%;
+    letter-spacing: -0.01em;
+  }
+  .status { margin: 0; color: var(--muted); font-size: 14px; }
+  .status.error { color: var(--danger); }
+
+  /* Sucher */
+  .stage { display: grid; gap: 14px; align-content: start; }
+  .finder {
+    --hit: #FFFFFF;
+    position: relative;
+    aspect-ratio: 1 / 1;
+    width: 100%;
+    background: var(--ink);
+    border-radius: 22px;
+    overflow: hidden;
+    color: #fff;
+    isolation: isolate;
+  }
+  .finder video {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    background: var(--ink);
+  }
+  .finder.mirror video { transform: scaleX(-1); }
+
+  .brackets {
+    position: absolute;
+    inset: 9%;
+    pointer-events: none;
+    transition: inset .2s cubic-bezier(.2,.8,.2,1);
+  }
+  .brackets i {
+    position: absolute;
+    width: 22%; height: 22%;
+    border: 3px solid rgba(255,255,255,.7);
+    transition: border-color .15s, border-width .15s;
+  }
+  .brackets i:nth-child(1) { top: 0; left: 0; border-right: 0; border-bottom: 0; border-top-left-radius: 14px; }
+  .brackets i:nth-child(2) { top: 0; right: 0; border-left: 0; border-bottom: 0; border-top-right-radius: 14px; }
+  .brackets i:nth-child(3) { bottom: 0; left: 0; border-right: 0; border-top: 0; border-bottom-left-radius: 14px; }
+  .brackets i:nth-child(4) { bottom: 0; right: 0; border-left: 0; border-top: 0; border-bottom-right-radius: 14px; }
+  .finder[data-state="hit"] .brackets { inset: 15%; }
+  .finder[data-state="hit"] .brackets i,
+  .finder[data-state="rec"] .brackets i { border-color: var(--hit); border-width: 7px; }
+  .finder[data-state="rec"] .brackets i { border-width: 4px; }
+
+  .readout {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    padding: 48px 18px 16px;
+    background: linear-gradient(to top, rgba(20,33,43,.88), rgba(20,33,43,.55) 55%, rgba(20,33,43,0));
+    pointer-events: none;
+  }
+  .readout-name {
+    display: inline-block;
+    font-size: clamp(24px, 7.2vw, 40px);
+    line-height: 1.05;
+    font-weight: 800;
+    font-stretch: 125%;
+    letter-spacing: -0.015em;
+    overflow-wrap: anywhere;
+  }
+  .finder[data-state="hit"] .readout-name {
+    background: var(--hit);
+    color: var(--hit-on, #fff);
+    padding: 2px 10px 4px;
+    margin-left: -10px;
+    border-radius: 8px;
+  }
+  .readout-sub {
+    margin-top: 4px;
+    font-size: 15px;
+    color: rgba(255,255,255,.85);
+    font-variant-numeric: tabular-nums;
+    min-height: 1.45em;
+  }
+  .rec-dot {
+    display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+    background: #FF4D4D; margin-right: 8px; vertical-align: 0.12em;
+    animation: blink 1s steps(2, start) infinite;
+  }
+  @keyframes blink { to { visibility: hidden; } }
+
+  .start {
+    position: absolute; left: 50%; top: 44%;
+    transform: translate(-50%, -50%);
+    border: 0; border-radius: 999px;
+    padding: 16px 28px;
+    background: #fff; color: var(--ink);
+    font-weight: 700; font-size: 17px;
+    white-space: nowrap;
+  }
+  .start:disabled { opacity: .5; cursor: default; }
+  .finder-msg {
+    position: absolute; left: 18px; right: 18px; top: 18px;
+    margin: 0; padding: 12px 14px;
+    background: rgba(255,255,255,.95); color: var(--ink);
+    border-left: 5px solid var(--danger);
+    border-radius: 10px;
+    font-size: 15px;
+  }
+  .cam-switch {
+    position: absolute; top: 12px; right: 12px;
+    width: 46px; height: 46px;
+    display: grid; place-items: center;
+    border: 0; border-radius: 50%;
+    background: rgba(20,33,43,.55); color: #fff;
+    backdrop-filter: blur(6px);
+  }
+
+  /* Live-Balken */
+  .bars { display: grid; gap: 10px; }
+  .bar {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 3px 10px;
+    font-size: 15px;
+  }
+  .bar-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar-pct { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .bar-track { grid-column: 1 / -1; height: 9px; background: var(--track); border-radius: 5px; overflow: hidden; }
+  .bar-fill { height: 100%; width: 0; background: var(--c); border-radius: 5px; transition: width .12s linear; }
+
+  /* Panel */
+  .panel { display: grid; gap: 16px; align-content: start; }
+  h2 { margin: 0 0 6px; font-size: 18px; font-weight: 750; font-stretch: 112%; }
+  .howto ol { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
+  .howto li::marker { font-weight: 800; }
+  .howto { font-size: 15px; }
+
+  .classes { display: grid; gap: 12px; }
+  .cls {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-left: 7px solid var(--c);
+    border-radius: 16px;
+    padding: 12px 14px 14px;
+    display: grid;
+    gap: 10px;
+  }
+  .cls-head { display: flex; align-items: center; gap: 6px; }
+  .cls-name {
+    flex: 1; min-width: 0;
+    border: 0; border-bottom: 1.5px dashed var(--line);
+    background: transparent;
+    padding: 4px 0;
+    font-size: 19px; font-weight: 700; font-stretch: 108%;
+    border-radius: 0;
+  }
+  .cls-name:focus { border-bottom-color: var(--c); outline: none; }
+  .cls-name:focus-visible { outline: none; border-bottom-style: solid; }
+  .ghost {
+    border: 0; background: transparent;
+    padding: 8px 8px;
+    color: var(--muted);
+    font-size: 14px; font-weight: 600;
+    border-radius: 8px;
+  }
+  .ghost:hover { background: var(--paper); color: var(--ink); }
+  .ghost[data-armed] { color: #fff; background: var(--danger); }
+  .cls-note { margin: -4px 0 0; font-size: 14px; color: var(--muted); }
+  .cls-meta { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+  .cls-count { flex: none; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 4.8em; }
+  .thumbs { display: flex; gap: 4px; overflow: hidden; flex: 1 1 0; width: 0; min-width: 0; height: 44px; contain: inline-size; }
+  .thumbs img { width: 44px; height: 44px; border-radius: 7px; object-fit: cover; flex: none; background: var(--track); }
+  .thumbs:empty::before { content: "Noch keine Bilder"; color: var(--muted); font-size: 14px; line-height: 44px; }
+  .rec {
+    min-height: 54px;
+    border: 0; border-radius: 12px;
+    background: var(--c); color: var(--on);
+    font-weight: 700; font-size: 16px;
+    touch-action: none;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+    transition: transform .08s;
+  }
+  .rec.active { transform: scale(.985); box-shadow: inset 0 0 0 3px rgba(255,255,255,.55); }
+  .rec.active::before {
+    content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+    background: currentColor; margin-right: 8px; vertical-align: 0.08em;
+    animation: blink 1s steps(2, start) infinite;
+  }
+
+  .add {
+    justify-self: start;
+    border: 1.5px dashed var(--muted);
+    background: transparent;
+    border-radius: 12px;
+    padding: 12px 16px;
+    font-weight: 650;
+  }
+  .add:hover { background: var(--surface); }
+
+  .box { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 14px; }
+  .setting { display: grid; gap: 6px; margin-bottom: 12px; }
+  .setting-row { display: flex; justify-content: space-between; align-items: baseline; }
+  .setting output { font-variant-numeric: tabular-nums; font-weight: 700; }
+  input[type="range"] { width: 100%; accent-color: var(--ink); height: 28px; }
+  .check { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+  .check input { width: 20px; height: 20px; accent-color: var(--ink); }
+  .hint { margin: 0; font-size: 14px; color: var(--muted); }
+  .btnrow { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .btn {
+    display: inline-flex; align-items: center;
+    border: 1.5px solid var(--ink); background: transparent;
+    border-radius: 10px; padding: 10px 14px;
+    font-weight: 650; font-size: 15px; cursor: pointer;
+  }
+  .btn:hover { background: var(--paper); }
+  .btn:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
+  .btn.danger { border-color: var(--danger); color: var(--danger); }
+  .btn.danger[data-armed] { background: var(--danger); color: #fff; }
+  .storage { margin: 10px 0 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom));
+    transform: translate(-50%, 20px);
+    max-width: min(92vw, 460px);
+    background: var(--ink); color: #fff;
+    padding: 12px 16px; border-radius: 12px;
+    font-size: 15px;
+    opacity: 0; pointer-events: none;
+    transition: opacity .2s, transform .2s;
+    z-index: 10;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+  @media (min-width: 900px) {
+    .app { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 28px 32px; padding: 28px 28px 40px; align-items: start; }
+    .top { grid-column: 1 / -1; }
+    h1 { font-size: 34px; }
+    .stage { position: sticky; top: 20px; }
+    .finder { max-height: calc(100vh - 220px); max-width: calc(100vh - 220px); justify-self: center; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; animation: none !important; }
+  }
+</style>
+</head>
+<body>
+<main class="app">
+  <header class="top">
+    <h1>Objekt-Trainer</h1>
+    <p class="status" id="status">Modell wird geladen …</p>
+  </header>
+
+  <section class="stage" aria-label="Kamera und Erkennung">
+    <div class="finder" id="finder" data-state="idle">
+      <video id="video" playsinline muted autoplay></video>
+      <div class="brackets" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <div class="readout">
+        <div class="readout-name" id="readName">Kamera aus</div>
+        <div class="readout-sub" id="readSub"></div>
+      </div>
+      <p class="finder-msg" id="finderMsg" hidden></p>
+      <button type="button" class="start" id="startCam">Kamera starten</button>
+      <button type="button" class="cam-switch" id="switchCam" aria-label="Kamera wechseln" hidden>
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 7h-3l-1.7-2.2H8.7L7 7H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1z"/>
+          <path d="M9 12.2a3 3 0 0 1 5.3-1.4"/><path d="M14.6 9.2v1.8h-1.8"/>
+          <path d="M15 13.8a3 3 0 0 1-5.3 1.4"/><path d="M9.4 16.8V15h1.8"/>
+        </svg>
+      </button>
+    </div>
+    <div class="bars" id="bars"></div>
+    <p class="sr-only" id="live" aria-live="polite"></p>
+  </section>
+
+  <section class="panel">
+    <div class="howto">
+      <h2>So trainierst du</h2>
+      <ol>
+        <li>Halte bei deinem Objekt die Aufnahmetaste gedrückt. Dreh es, ändere Abstand und Licht. 50 bis 100 Bilder reichen meist.</li>
+        <li>Nimm bei „Hintergrund“ alles auf, was nicht erkannt werden soll: leerer Tisch, deine Hand, der Raum, ähnliche Gegenstände.</li>
+        <li>Die Erkennung läuft sofort live mit. Wenn sie sich irrt, nimm genau in dieser Situation mehr Bilder auf.</li>
+      </ol>
+    </div>
+
+    <div class="classes" id="classes"></div>
+    <button type="button" class="add" id="addClass">+ Weitere Klasse</button>
+
+    <div class="box">
+      <h2>Einstellungen</h2>
+      <label class="setting">
+        <span class="setting-row"><span>Treffer ab</span><output id="thrOut">80 %</output></span>
+        <input type="range" id="thr" min="50" max="99" step="1" value="80">
+      </label>
+      <label class="check"><input type="checkbox" id="vib" checked> Vibrieren bei Treffer</label>
+      <label class="check"><input type="checkbox" id="beep"> Ton bei Treffer</label>
+    </div>
+
+    <div class="box">
+      <h2>Training sichern</h2>
+      <p class="hint">Das Training wird automatisch in diesem Browser gespeichert. Alles bleibt auf deinem Gerät. Um es auf ein anderes Gerät zu bringen, exportiere es als Datei.</p>
+      <div class="btnrow">
+        <button type="button" class="btn" id="exportBtn">Exportieren</button>
+        <label class="btn">Importieren<input type="file" id="importInput" accept="application/json,.json" class="sr-only"></label>
+        <button type="button" class="btn danger" id="resetBtn">Alles löschen</button>
+      </div>
+      <p class="storage" id="storage"></p>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast" role="status"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script>
+(() => {
+  'use strict';
+
+  /* ---------- Konfiguration ---------- */
+  const STORE_KEY = 'objekt-trainer:v1';
+  const MAX_PER_CLASS = 300;
+  const CAPTURE_INTERVAL_MS = 120;
+  const SOFTMAX_T = 0.025;   // kleiner = entschiedener
+  const EMA_KEEP = 0.6;      // Glättung über Frames
+  const HYSTERESIS = 0.10;   // Treffer bleibt bis Schwelle minus 10 %
+  const THUMB_PX = 64;
+  const THUMBS_SHOWN = 14;
+
+  const PALETTE = [
+    { c: '#2D55D8', on: '#FFFFFF' },
+    { c: '#E0A100', on: '#14212B' },
+    { c: '#12866A', on: '#FFFFFF' },
+    { c: '#B0367F', on: '#FFFFFF' },
+    { c: '#6747C7', on: '#FFFFFF' },
+    { c: '#0B7A9C', on: '#FFFFFF' },
+  ];
+  const BG_COLOR = { c: '#64737F', on: '#FFFFFF' };
+
+  // Vortrainierte Bildmodelle (Feature-Extraktor). Das erste, das lädt, wird benutzt.
+  const MODELS = [
+    { id: 'mnv2-035', name: 'MobileNet v2',
+      url: 'https://storage.googleapis.com/teachable-machine-models/mobilenet_v2_weights_tf_dim_ordering_tf_kernels_0.35_224_no_top/model.json',
+      layer: 'out_relu' },
+    { id: 'mnv1-025', name: 'MobileNet v1',
+      url: 'https://storage.googleapis.com/tfjs-models/tfjs/mobilenet_v1_0.25_224/model.json',
+      layer: 'conv_pw_13_relu' },
+  ];
+
+  /* ---------- Zustand ---------- */
+  const state = {
+    model: null,
+    modelFailed: false,
+    storedModelId: null,
+    classes: [],
+    threshold: 0.8,
+    vibrate: true,
+    beep: false,
+    facing: 'environment',
+    stream: null,
+    capturing: null,
+    lastCapture: 0,
+    ema: null,
+    hitId: null,
+  };
+
+  /* ---------- DOM ---------- */
+  const $ = (s) => document.querySelector(s);
+  const video = $('#video');
+  const finder = $('#finder');
+  const readName = $('#readName');
+  const readSub = $('#readSub');
+  const startBtn = $('#startCam');
+  const switchBtn = $('#switchCam');
+  const finderMsg = $('#finderMsg');
+  const statusEl = $('#status');
+  const liveEl = $('#live');
+  const thumbCanvas = document.createElement('canvas');
+  thumbCanvas.width = thumbCanvas.height = THUMB_PX;
+  const thumbCtx = thumbCanvas.getContext('2d');
+
+  /* ---------- Hilfen ---------- */
+  const uid = () => Math.random().toString(36).slice(2, 10);
+  const pct = (p) => Math.round(p * 100) + ' %';
+  const fmtInt = (n) => n.toLocaleString('de-DE');
+
+  let toastTimer;
+  function toast(msg, ms = 3200) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+  }
+  function setStatus(msg, isError = false) {
+    statusEl.textContent = msg;
+    statusEl.classList.toggle('error', isError);
+  }
+  function armConfirm(btn, armedLabel, action) {
+    if (btn.dataset.armed) {
+      clearTimeout(btn._armTimer);
+      delete btn.dataset.armed;
+      btn.textContent = btn.dataset.label;
+      action();
+      return;
+    }
+    btn.dataset.label = btn.textContent;
+    btn.dataset.armed = '1';
+    btn.textContent = armedLabel;
+    btn._armTimer = setTimeout(() => {
+      delete btn.dataset.armed;
+      btn.textContent = btn.dataset.label;
+    }, 3000);
+  }
+
+  function normalize(v) {
+    let n = 0;
+    for (let i = 0; i < v.length; i++) n += v[i] * v[i];
+    n = Math.sqrt(n) || 1;
+    for (let i = 0; i < v.length; i++) v[i] /= n;
+    return v;
+  }
+  function dot(a, b) {
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+    return s;
+  }
+
+  // Merkmalsvektor kompakt speichern: 8 Byte min/max + 1 Byte je Wert
+  function bytesToB64(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(s);
+  }
+  function b64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function encodeVec(v) {
+    let min = Infinity, max = -Infinity;
+    for (let i = 0; i < v.length; i++) { if (v[i] < min) min = v[i]; if (v[i] > max) max = v[i]; }
+    const range = (max - min) || 1;
+    const buf = new Uint8Array(8 + v.length);
+    const dv = new DataView(buf.buffer);
+    dv.setFloat32(0, min, true);
+    dv.setFloat32(4, max, true);
+    for (let i = 0; i < v.length; i++) buf[8 + i] = Math.round((v[i] - min) / range * 255);
+    return bytesToB64(buf);
+  }
+  function decodeVec(b64) {
+    const buf = b64ToBytes(b64);
+    const dv = new DataView(buf.buffer);
+    const min = dv.getFloat32(0, true);
+    const max = dv.getFloat32(4, true);
+    const range = (max - min) || 1;
+    const v = new Float32Array(buf.length - 8);
+    for (let i = 0; i < v.length; i++) v[i] = min + buf[8 + i] / 255 * range;
+    return normalize(v);
+  }
+
+  /* ---------- Klassen ---------- */
+  function defaultClasses() {
+    return [
+      { id: uid(), name: 'Mein Objekt', color: PALETTE[0].c, on: PALETTE[0].on, bg: false, samples: [] },
+      { id: uid(), name: 'Hintergrund', color: BG_COLOR.c, on: BG_COLOR.on, bg: true, samples: [] },
+    ];
+  }
+  const findClass = (id) => state.classes.find((c) => c.id === id);
+  const totalSamples = () => state.classes.reduce((n, c) => n + c.samples.length, 0);
+
+  function nextColor() {
+    const used = new Set(state.classes.map((c) => c.color));
+    return PALETTE.find((p) => !used.has(p.c)) || PALETTE[state.classes.length % PALETTE.length];
+  }
+
+  function addClass() {
+    const objCount = state.classes.filter((c) => !c.bg).length;
+    const col = nextColor();
+    const cls = { id: uid(), name: 'Objekt ' + (objCount + 1), color: col.c, on: col.on, bg: false, samples: [] };
+    const bgIndex = state.classes.findIndex((c) => c.bg);
+    if (bgIndex === -1) state.classes.push(cls); else state.classes.splice(bgIndex, 0, cls);
+    state.ema = null;
+    renderClasses();
+    scheduleSave();
+    const input = cls.el && cls.el.querySelector('.cls-name');
+    if (input) { input.focus(); input.select(); }
+  }
+
+  function removeClass(id) {
+    state.classes = state.classes.filter((c) => c.id !== id);
+    state.ema = null;
+    renderClasses();
+    scheduleSave();
+  }
+
+  function clearClass(id) {
+    const c = findClass(id);
+    if (!c) return;
+    c.samples = [];
+    state.ema = null;
+    updateClassView(c, true);
+    scheduleSave();
+  }
+
+  function renderClasses() {
+    const wrap = $('#classes');
+    wrap.textContent = '';
+    const objCount = state.classes.filter((c) => !c.bg).length;
+    for (const c of state.classes) {
+      const el = document.createElement('article');
+      el.className = 'cls';
+      el.style.setProperty('--c', c.color);
+      el.style.setProperty('--on', c.on);
+      el.innerHTML = `
+        <div class="cls-head">
+          <input class="cls-name" aria-label="Name der Klasse" maxlength="40" spellcheck="false" autocomplete="off">
+          <button type="button" class="ghost clear">Leeren</button>
+          ${!c.bg && objCount > 1 ? '<button type="button" class="ghost del">Entfernen</button>' : ''}
+        </div>
+        ${c.bg ? '<p class="cls-note">Alles, was nicht erkannt werden soll. Löst nie einen Treffer aus.</p>' : ''}
+        <div class="cls-meta"><span class="cls-count"></span><div class="thumbs"></div></div>
+        <button type="button" class="rec" aria-pressed="false">Halten zum Aufnehmen</button>`;
+
+      const name = el.querySelector('.cls-name');
+      name.value = c.name;
+      name.addEventListener('input', () => {
+        c.name = name.value.trim() || (c.bg ? 'Hintergrund' : 'Objekt');
+        if (c.bar) c.bar.name.textContent = c.name;
+        scheduleSave();
+      });
+      name.addEventListener('blur', () => { name.value = c.name; });
+      name.addEventListener('keydown', (e) => { if (e.key === 'Enter') name.blur(); });
+
+      const clearBtn = el.querySelector('.clear');
+      clearBtn.addEventListener('click', () => {
+        if (!c.samples.length) return;
+        armConfirm(clearBtn, 'Sicher?', () => clearClass(c.id));
+      });
+      const delBtn = el.querySelector('.del');
+      if (delBtn) delBtn.addEventListener('click', () => armConfirm(delBtn, 'Sicher?', () => removeClass(c.id)));
+
+      wireRecordButton(el.querySelector('.rec'), c);
+
+      c.el = el;
+      updateClassView(c, true);
+      wrap.appendChild(el);
+    }
+    renderBarsStructure();
+  }
+
+  function updateClassView(c, full = false) {
+    if (!c.el) return;
+    const n = c.samples.length;
+    c.el.querySelector('.cls-count').textContent = fmtInt(n) + (n === 1 ? ' Bild' : ' Bilder');
+    const thumbs = c.el.querySelector('.thumbs');
+    if (full) {
+      thumbs.textContent = '';
+      const recent = c.samples.slice(-THUMBS_SHOWN).reverse();
+      for (const s of recent) thumbs.appendChild(makeImg(s.t));
+    } else if (n) {
+      thumbs.prepend(makeImg(c.samples[n - 1].t));
+      while (thumbs.children.length > THUMBS_SHOWN) thumbs.lastChild.remove();
+    }
+  }
+  function makeImg(src) {
+    const img = new Image();
+    img.alt = '';
+    img.decoding = 'async';
+    img.src = src;
+    return img;
+  }
+
+  /* ---------- Aufnahme ---------- */
+  function cameraReady() {
+    return !!state.stream && video.readyState >= 2 && video.videoWidth > 0;
+  }
+
+  function wireRecordButton(btn, c) {
+    const start = (ev) => {
+      if (ev) ev.preventDefault();
+      if (!state.model) { toast(state.modelFailed ? 'Das Modell fehlt. Lade die Seite mit Internetverbindung neu.' : 'Das Modell lädt noch, einen Moment.'); return; }
+      if (!cameraReady()) { toast('Starte zuerst die Kamera.'); return; }
+      if (ev && ev.pointerId !== undefined && btn.setPointerCapture) {
+        try { btn.setPointerCapture(ev.pointerId); } catch (_) {}
+      }
+      startCapture(c, btn);
+    };
+    btn.addEventListener('pointerdown', (ev) => { if (ev.button === 0 || ev.pointerType !== 'mouse') start(ev); });
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((t) => btn.addEventListener(t, stopCapture));
+    btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    btn.addEventListener('keydown', (e) => {
+      if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); start(null); }
+    });
+    btn.addEventListener('keyup', (e) => { if (e.key === ' ' || e.key === 'Enter') stopCapture(); });
+    btn.addEventListener('blur', stopCapture);
+  }
+
+  function startCapture(c, btn) {
+    state.capturing = c.id;
+    state.lastCapture = 0;
+    btn.classList.add('active');
+    btn.setAttribute('aria-pressed', 'true');
+    btn.textContent = 'Nimmt auf …';
+  }
+  function stopCapture() {
+    if (state.capturing === null) return;
+    const c = findClass(state.capturing);
+    state.capturing = null;
+    if (c && c.el) {
+      const btn = c.el.querySelector('.rec');
+      btn.classList.remove('active');
+      btn.setAttribute('aria-pressed', 'false');
+      btn.textContent = 'Halten zum Aufnehmen';
+    }
+    scheduleSave();
+  }
+
+  function makeThumb() {
+    const w = video.videoWidth, h = video.videoHeight, s = Math.min(w, h);
+    thumbCtx.drawImage(video, (w - s) / 2, (h - s) / 2, s, s, 0, 0, THUMB_PX, THUMB_PX);
+    return thumbCanvas.toDataURL('image/jpeg', 0.7);
+  }
+
+  function addSample(c, e) {
+    if (c.samples.length >= MAX_PER_CLASS) {
+      stopCapture();
+      toast('Maximal ' + MAX_PER_CLASS + ' Bilder pro Klasse. Leere die Klasse, um neu anzufangen.');
+      return;
+    }
+    c.samples.push({ e: e, t: makeThumb(), enc: null });
+    updateClassView(c);
+  }
+
+  /* ---------- Modell ---------- */
+  async function loadModel() {
+    await tf.ready();
+    let lastErr = null;
+    for (const m of MODELS) {
+      const cacheKey = 'indexeddb://objekt-trainer-' + m.id;
+      let net = null;
+      try { net = await tf.loadLayersModel(cacheKey); } catch (_) { net = null; }
+      if (!net) {
+        try {
+          const base = await tf.loadLayersModel(m.url);
+          let out;
+          try { out = base.getLayer(m.layer).output; } catch (_) { out = base.outputs[0]; }
+          net = tf.model({ inputs: base.inputs, outputs: out });
+          net.save(cacheKey).catch(() => {}); // für den Offline-Betrieb merken
+        } catch (err) {
+          lastErr = err;
+          console.warn('Modell nicht ladbar:', m.url, err);
+          continue;
+        }
+      }
+      const dim = tf.tidy(() => {
+        const o = net.predict(tf.zeros([1, 224, 224, 3]));
+        return o.shape[o.shape.length - 1];
+      });
+      return { id: m.id, name: m.name, net, dim };
+    }
+    throw lastErr || new Error('Kein Modell verfügbar');
+  }
+
+  function embedFrame() {
+    return tf.tidy(() => {
+      const img = tf.browser.fromPixels(video);
+      const [h, w] = img.shape;
+      const s = Math.min(h, w);
+      const crop = img.slice([Math.floor((h - s) / 2), Math.floor((w - s) / 2), 0], [s, s, 3]);
+      const x = tf.image.resizeBilinear(crop, [224, 224]).toFloat().div(127.5).sub(1).expandDims(0);
+      let f = state.model.net.predict(x);
+      if (f.rank === 4) f = f.mean([1, 2]);
+      f = f.reshape([-1]);
+      return f.div(f.norm().add(1e-8));
+    });
+  }
+
+  async function initModel() {
+    setStatus('Modell wird geladen …');
+    refreshIdleReadout();
+    try {
+      if (typeof tf === 'undefined') throw new Error('TensorFlow.js nicht geladen');
+      tf.enableProdMode();
+      state.model = await loadModel();
+      checkStoredCompatibility();
+      const slow = tf.getBackend() !== 'webgl' && tf.getBackend() !== 'webgpu';
+      setStatus('Bereit. ' + state.model.name + ' läuft direkt auf diesem Gerät' + (slow ? ', ohne Grafikbeschleunigung und daher langsamer.' : '.'));
+    } catch (err) {
+      console.error(err);
+      state.modelFailed = true;
+      setStatus('Das Erkennungsmodell konnte nicht geladen werden. Prüfe die Internetverbindung und lade die Seite neu.', true);
+    }
+    refreshIdleReadout();
+  }
+
+  function checkStoredCompatibility() {
+    if (!state.model) return;
+    const mismatch = state.storedModelId && state.storedModelId !== state.model.id;
+    let dropped = 0;
+    for (const c of state.classes) {
+      const keep = mismatch ? [] : c.samples.filter((s) => s.e.length === state.model.dim);
+      dropped += c.samples.length - keep.length;
+      c.samples = keep;
+    }
+    state.storedModelId = state.model.id;
+    if (dropped) {
+      renderClasses();
+      scheduleSave();
+      toast('Das gespeicherte Training stammt von einem anderen Modell und wurde verworfen. Bitte neu aufnehmen.', 6000);
+    }
+  }
+
+  /* ---------- Erkennung ---------- */
+  function classify(e) {
+    const withData = state.classes.filter((c) => c.samples.length);
+    if (withData.length < 2) {
+      state.ema = null;
+      setHit(null);
+      renderBars(null);
+      if (state.capturing === null) {
+        const empty = state.classes.find((c) => !c.samples.length);
+        setReadout('untrained', 'Noch nicht trainiert',
+          withData.length === 1 && empty ? 'Jetzt noch Bilder für „' + empty.name + '“ aufnehmen.' : 'Nimm Bilder für dein Objekt und den Hintergrund auf.');
+      }
+      return;
+    }
+
+    // Ähnlichkeit je Klasse: Mittel der 3 ähnlichsten Beispielbilder
+    const scores = state.classes.map((c) => {
+      const n = c.samples.length;
+      if (!n) return null;
+      let a = -2, b = -2, d = -2;
+      for (const s of c.samples) {
+        const sim = dot(e, s.e);
+        if (sim > a) { d = b; b = a; a = sim; }
+        else if (sim > b) { d = b; b = sim; }
+        else if (sim > d) { d = sim; }
+      }
+      const k = Math.min(3, n);
+      return (a + (k > 1 ? b : 0) + (k > 2 ? d : 0)) / k;
+    });
+    let mx = -Infinity;
+    for (const s of scores) if (s !== null && s > mx) mx = s;
+    const ex = scores.map((s) => (s === null ? 0 : Math.exp((s - mx) / SOFTMAX_T)));
+    const sum = ex.reduce((x, y) => x + y, 0) || 1;
+    const p = ex.map((v) => v / sum);
+
+    if (!state.ema || state.ema.length !== p.length) state.ema = p.slice();
+    else state.ema = state.ema.map((v, i) => v * EMA_KEEP + p[i] * (1 - EMA_KEEP));
+    const q = state.ema;
+
+    let top = 0;
+    for (let i = 1; i < q.length; i++) if (q[i] > q[top]) top = i;
+    const cls = state.classes[top];
+    const stillHit = state.hitId === cls.id && q[top] >= state.threshold - HYSTERESIS;
+    const hit = !cls.bg && (q[top] >= state.threshold || stillHit);
+
+    renderBars(q);
+    setHit(hit ? cls : null);
+    if (state.capturing !== null) return;
+    if (hit) setReadout('hit', cls.name, pct(q[top]) + ' sicher');
+    else if (cls.bg) setReadout('search', 'Nichts erkannt', cls.name + ' ' + pct(q[top]));
+    else setReadout('search', 'Unsicher', 'Vielleicht ' + cls.name + ' (' + pct(q[top]) + ')');
+  }
+
+  function setHit(cls) {
+    const id = cls ? cls.id : null;
+    if (id === state.hitId) return;
+    state.hitId = id;
+    if (cls) {
+      finder.style.setProperty('--hit', cls.color);
+      finder.style.setProperty('--hit-on', cls.on);
+      if (state.capturing === null) {
+        liveEl.textContent = cls.name + ' erkannt';
+        if (state.vibrate && navigator.vibrate) navigator.vibrate(70);
+        if (state.beep) beep();
+      }
+    } else {
+      liveEl.textContent = '';
+    }
+  }
+
+  let lastReadout = '';
+  function setReadout(kind, name, sub, html) {
+    const key = kind + '|' + name + '|' + sub;
+    if (key === lastReadout) return;
+    lastReadout = key;
+    finder.dataset.state = kind;
+    if (html) readName.innerHTML = html; else readName.textContent = name;
+    readSub.textContent = sub || '';
+  }
+
+  function refreshIdleReadout() {
+    if (!state.stream) {
+      setReadout('idle', 'Kamera aus', state.modelFailed ? '' : (state.model ? '' : 'Modell lädt …'));
+    } else if (!state.model) {
+      setReadout('idle', state.modelFailed ? 'Kein Modell' : 'Modell lädt …', '');
+    }
+  }
+
+  function renderBarsStructure() {
+    const wrap = $('#bars');
+    wrap.textContent = '';
+    for (const c of state.classes) {
+      const row = document.createElement('div');
+      row.className = 'bar';
+      row.style.setProperty('--c', c.color);
+      row.innerHTML = '<span class="bar-name"></span><span class="bar-pct">–</span><div class="bar-track"><div class="bar-fill"></div></div>';
+      const bar = { name: row.querySelector('.bar-name'), pct: row.querySelector('.bar-pct'), fill: row.querySelector('.bar-fill'), last: -1 };
+      bar.name.textContent = c.name;
+      c.bar = bar;
+      wrap.appendChild(row);
+    }
+  }
+  function renderBars(q) {
+    state.classes.forEach((c, i) => {
+      if (!c.bar) return;
+      const v = q && c.samples.length ? Math.round(q[i] * 100) : -1;
+      if (v === c.bar.last) return;
+      c.bar.last = v;
+      c.bar.pct.textContent = v < 0 ? '–' : v + ' %';
+      c.bar.fill.style.width = (v < 0 ? 0 : v) + '%';
+    });
+  }
+
+  let audioCtx = null;
+  function ensureAudio() {
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    } catch (_) { audioCtx = null; }
+  }
+  function beep() {
+    ensureAudio();
+    if (!audioCtx) return;
+    const t = audioCtx.currentTime;
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.frequency.value = 880;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.25, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(t);
+    o.stop(t + 0.17);
+  }
+
+  /* ---------- Hauptschleife ---------- */
+  let busy = false;
+  async function tick() {
+    requestAnimationFrame(tick);
+    if (busy || !state.model || !cameraReady() || document.hidden) return;
+    busy = true;
+    try {
+      const t = embedFrame();
+      const e = await t.data();
+      t.dispose();
+      const c = state.capturing !== null ? findClass(state.capturing) : null;
+      if (c) {
+        const now = performance.now();
+        if (now - state.lastCapture >= CAPTURE_INTERVAL_MS) {
+          state.lastCapture = now;
+          addSample(c, e);
+        }
+      }
+      classify(e);
+      if (c && state.capturing !== null) {
+        finder.style.setProperty('--hit', c.color);
+        setReadout('rec', 'Aufnahme', c.name + ': ' + fmtInt(c.samples.length) + ' Bilder', '<span class="rec-dot"></span>Aufnahme');
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  /* ---------- Kamera ---------- */
+  function showFinderMsg(msg) {
+    finderMsg.textContent = msg;
+    finderMsg.hidden = !msg;
+  }
+  function stopStream() {
+    if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
+    state.stream = null;
+  }
+
+  async function startCamera() {
+    ensureAudio();
+    showFinderMsg('');
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showFinderMsg('Die Kamera funktioniert nur, wenn die Seite über https:// geöffnet ist, zum Beispiel über GitHub Pages. Als lokale Datei geht es nicht.');
+      return;
+    }
+    startBtn.disabled = true;
+    stopCapture();
+    stopStream();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: state.facing }, width: { ideal: 640 }, height: { ideal: 640 } },
+      });
+      state.stream = stream;
+      video.srcObject = stream;
+      await video.play().catch(() => {});
+      const settings = stream.getVideoTracks()[0].getSettings ? stream.getVideoTracks()[0].getSettings() : {};
+      const mirror = settings.facingMode ? settings.facingMode === 'user' : state.facing === 'user';
+      finder.classList.toggle('mirror', mirror);
+      startBtn.hidden = true;
+      state.ema = null;
+      lastReadout = '';
+      refreshIdleReadout();
+      requestWakeLock();
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        switchBtn.hidden = devices.filter((d) => d.kind === 'videoinput').length < 2;
+      } catch (_) { switchBtn.hidden = false; }
+    } catch (err) {
+      console.error(err);
+      startBtn.hidden = false;
+      const name = err && err.name;
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        showFinderMsg('Der Kamerazugriff wurde blockiert. Tippe in Chrome auf das Symbol links neben der Adresse, erlaube die Kamera und lade die Seite neu.');
+      } else if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+        showFinderMsg('Es wurde keine passende Kamera gefunden.');
+      } else if (name === 'NotReadableError') {
+        showFinderMsg('Die Kamera wird gerade von einer anderen App benutzt. Schließe sie und versuche es noch einmal.');
+      } else {
+        showFinderMsg('Die Kamera ließ sich nicht starten (' + (name || 'unbekannter Fehler') + ').');
+      }
+    } finally {
+      startBtn.disabled = false;
+    }
+  }
+
+  let wakeLock = null;
+  async function requestWakeLock() {
+    try {
+      if ('wakeLock' in navigator && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      }
+    } catch (_) { wakeLock = null; }
+  }
+
+  /* ---------- Speichern, Export, Import ---------- */
+  function serialize() {
+    return {
+      app: 'objekt-trainer',
+      v: 1,
+      model: state.model ? state.model.id : state.storedModelId,
+      savedAt: new Date().toISOString(),
+      settings: { threshold: state.threshold, vibrate: state.vibrate, beep: state.beep },
+      classes: state.classes.map((c) => ({
+        id: c.id, name: c.name, color: c.color, on: c.on, bg: !!c.bg,
+        samples: c.samples.map((s) => {
+          if (!s.enc) s.enc = encodeVec(s.e);
+          return { e: s.enc, t: s.t };
+        }),
+      })),
+    };
+  }
+
+  function applyData(data) {
+    if (!data || data.app !== 'objekt-trainer' || !Array.isArray(data.classes)) throw new Error('Unbekanntes Format');
+    const classes = data.classes.map((c, i) => {
+      const fallback = c.bg ? BG_COLOR : PALETTE[i % PALETTE.length];
+      return {
+        id: String(c.id || uid()),
+        name: String(c.name || (c.bg ? 'Hintergrund' : 'Objekt ' + (i + 1))).slice(0, 40),
+        color: /^#[0-9a-f]{6}$/i.test(c.color) ? c.color : fallback.c,
+        on: /^#[0-9a-f]{6}$/i.test(c.on) ? c.on : fallback.on,
+        bg: !!c.bg,
+        samples: (Array.isArray(c.samples) ? c.samples : []).map((s) => ({
+          e: decodeVec(s.e),
+          t: typeof s.t === 'string' && s.t.startsWith('data:image/') ? s.t : '',
+          enc: s.e,
+        })),
+      };
+    });
+    if (classes.length < 2) throw new Error('Zu wenige Klassen');
+    state.classes = classes;
+    state.storedModelId = data.model || null;
+    if (data.settings) {
+      if (typeof data.settings.threshold === 'number') state.threshold = Math.min(0.99, Math.max(0.5, data.settings.threshold));
+      if (typeof data.settings.vibrate === 'boolean') state.vibrate = data.settings.vibrate;
+      if (typeof data.settings.beep === 'boolean') state.beep = data.settings.beep;
+    }
+    state.ema = null;
+    state.hitId = null;
+  }
+
+  function loadStored() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (raw) { applyData(JSON.parse(raw)); showStorageInfo(raw.length); return; }
+    } catch (err) {
+      console.warn('Gespeichertes Training nicht lesbar', err);
+    }
+    state.classes = defaultClasses();
+  }
+
+  let saveTimer = null;
+  function scheduleSave() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(save, 700);
+  }
+  function save() {
+    clearTimeout(saveTimer);
+    let json;
+    try {
+      json = JSON.stringify(serialize());
+      localStorage.setItem(STORE_KEY, json);
+      showStorageInfo(json.length);
+    } catch (err) {
+      console.error(err);
+      toast('Speichern fehlgeschlagen: Der Browserspeicher ist voll. Exportiere das Training oder leere eine Klasse.', 6000);
+    }
+  }
+  function showStorageInfo(chars) {
+    const mb = chars / (1024 * 1024);
+    $('#storage').textContent = 'Gespeichert: ' + fmtInt(totalSamples()) + ' Bilder, etwa ' +
+      mb.toLocaleString('de-DE', { maximumFractionDigits: mb < 1 ? 2 : 1 }) + ' MB.';
+  }
+
+  function exportData() {
+    if (!totalSamples()) { toast('Noch nichts zum Exportieren. Nimm zuerst Bilder auf.'); return; }
+    const json = JSON.stringify(serialize());
+    const blob = new Blob([json], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'objekt-training-' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('Training exportiert.');
+  }
+
+  async function importFile(file) {
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (state.model && data.model && data.model !== state.model.id) {
+        toast('Diese Datei wurde mit einem anderen Modell trainiert und passt hier nicht.', 6000);
+        return;
+      }
+      stopCapture();
+      applyData(data);
+      checkStoredCompatibility();
+      applySettingsUI();
+      renderClasses();
+      save();
+      toast('Training importiert: ' + fmtInt(totalSamples()) + ' Bilder.');
+    } catch (err) {
+      console.error(err);
+      toast('Die Datei ließ sich nicht importieren. Ist es ein Export dieser Seite?', 6000);
+    }
+  }
+
+  function resetAll() {
+    stopCapture();
+    state.classes = defaultClasses();
+    state.ema = null;
+    state.hitId = null;
+    renderClasses();
+    save();
+    toast('Training gelöscht.');
+  }
+
+  /* ---------- Einstellungen ---------- */
+  function applySettingsUI() {
+    $('#thr').value = Math.round(state.threshold * 100);
+    $('#thrOut').textContent = pct(state.threshold);
+    $('#vib').checked = state.vibrate;
+    $('#beep').checked = state.beep;
+  }
+
+  /* ---------- Start ---------- */
+  loadStored();
+  applySettingsUI();
+  renderClasses();
+
+  startBtn.addEventListener('click', startCamera);
+  switchBtn.addEventListener('click', () => {
+    state.facing = state.facing === 'environment' ? 'user' : 'environment';
+    startCamera();
+  });
+  $('#addClass').addEventListener('click', addClass);
+  $('#thr').addEventListener('input', (e) => {
+    state.threshold = Number(e.target.value) / 100;
+    $('#thrOut').textContent = pct(state.threshold);
+    scheduleSave();
+  });
+  $('#vib').addEventListener('change', (e) => { state.vibrate = e.target.checked; scheduleSave(); });
+  $('#beep').addEventListener('change', (e) => {
+    state.beep = e.target.checked;
+    if (state.beep) { ensureAudio(); beep(); }
+    scheduleSave();
+  });
+  $('#exportBtn').addEventListener('click', exportData);
+  $('#importInput').addEventListener('change', (e) => { importFile(e.target.files[0]); e.target.value = ''; });
+  const resetBtn = $('#resetBtn');
+  resetBtn.addEventListener('click', () => armConfirm(resetBtn, 'Wirklich alles löschen?', resetAll));
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { stopCapture(); save(); }
+    else if (state.stream) requestWakeLock();
+  });
+  window.addEventListener('pagehide', () => { if (saveTimer) save(); });
+
+  initModel();
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
