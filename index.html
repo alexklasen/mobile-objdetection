@@ -95,7 +95,9 @@
     background: currentColor; margin-right: 7px; vertical-align: 0.1em;
     animation: blink 1s steps(2, start) infinite;
   }
-  .dock-hint { margin: 0; font-size: 13px; color: rgba(255,255,255,.68); text-align: center; }
+  .dock-hint { margin: 0; font-size: 13px; color: rgba(255,255,255,.68); text-align: center; font-variant-numeric: tabular-nums; }
+  .progress { height: 4px; margin: 0 4px 2px; background: rgba(255,255,255,.16); border-radius: 2px; overflow: hidden; }
+  .progress i { display: block; height: 100%; width: 0; background: #fff; border-radius: 2px; transition: width .2s; }
   .finder video {
     position: absolute; inset: 0;
     width: 100%; height: 100%;
@@ -263,6 +265,7 @@
   .check { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
   .check input { width: 20px; height: 20px; accent-color: var(--ink); }
   .hint { margin: 0; font-size: 14px; color: var(--muted); }
+  .check-hint { margin: -2px 0 4px 30px; font-size: 13px; color: var(--muted); }
   .btnrow { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .btn {
     display: inline-flex; align-items: center;
@@ -330,7 +333,8 @@
     </div>
     <div class="dock">
       <div class="shots" id="shots"></div>
-      <p class="dock-hint">Knopf gedrückt halten, um Bilder aufzunehmen.</p>
+      <p class="dock-hint" id="dockHint">Knopf gedrückt halten, um Bilder aufzunehmen.</p>
+      <div class="progress" id="trainProg" hidden><i></i></div>
     </div>
     </div>
     <div class="bars" id="bars"></div>
@@ -343,7 +347,8 @@
       <ol>
         <li>Halte unter dem Kamerabild den Knopf „Mein Objekt“ gedrückt. Dreh dabei das Objekt, ändere Abstand und Licht. 50 bis 100 Bilder reichen meist.</li>
         <li>Halte dann „Hintergrund“ gedrückt und nimm alles auf, was nicht erkannt werden soll: leerer Tisch, deine Hand, der Raum, ähnliche Gegenstände.</li>
-        <li>Die Erkennung läuft sofort live mit. Wenn sie sich irrt, nimm genau in dieser Situation mehr Bilder auf.</li>
+        <li>Lass den Knopf los. Die Seite trainiert dann ein paar Sekunden lang ein kleines Netz auf deine Bilder. Bis es fertig ist, erkennt sie per Bildvergleich.</li>
+        <li>Wenn sie sich irrt, nimm genau in dieser Situation mehr Bilder auf.</li>
       </ol>
     </div>
 
@@ -358,6 +363,8 @@
       </label>
       <label class="check"><input type="checkbox" id="vib" checked> Vibrieren bei Treffer</label>
       <label class="check"><input type="checkbox" id="beep"> Ton bei Treffer</label>
+      <label class="check"><input type="checkbox" id="aug" checked> Varianten beim Aufnehmen</label>
+      <p class="check-hint">Speichert jedes Bild zusätzlich gespiegelt, gezoomt und mit anderer Helligkeit. So reichen weniger Aufnahmen. Schalte es aus, wenn links und rechts einen Unterschied machen, zum Beispiel bei Schrift.</p>
     </div>
 
     <div class="box">
@@ -380,14 +387,20 @@
   'use strict';
 
   /* ---------- Konfiguration ---------- */
-  const STORE_KEY = 'objekt-trainer:v1';
+  const DB_NAME = 'objekt-trainer';
+  const DB_STORE = 'kv';
+  const DB_KEY = 'training';
+  const LEGACY_KEY = 'objekt-trainer:v1';   // alter Speicherort (localStorage)
   const MAX_PER_CLASS = 300;
-  const CAPTURE_INTERVAL_MS = 120;
-  const SOFTMAX_T = 0.025;   // kleiner = entschiedener
+  const CAPTURE_INTERVAL_MS = 140;
+  const SOFTMAX_T = 0.025;   // Bildvergleich: kleiner = entschiedener
   const EMA_KEEP = 0.6;      // Glättung über Frames
   const HYSTERESIS = 0.10;   // Treffer bleibt bis Schwelle minus 10 %
   const THUMB_PX = 64;
   const THUMBS_SHOWN = 14;
+  const TRAIN_DELAY_MS = 600;
+  const HIDDEN_UNITS = 100;
+  const TRAIN_STEPS = 700;   // Rechenbudget fürs Training (Batches)
 
   const PALETTE = [
     { c: '#2D55D8', on: '#FFFFFF' },
@@ -399,7 +412,7 @@
   ];
   const BG_COLOR = { c: '#64737F', on: '#FFFFFF' };
 
-  // Vortrainierte Bildmodelle (Feature-Extraktor). Das erste, das lädt, wird benutzt.
+  // Vortrainierte Bildmodelle (Merkmals-Extraktor). Das erste, das lädt, wird benutzt.
   const MODELS = [
     { id: 'mnv2-035', name: 'MobileNet v2',
       url: 'https://storage.googleapis.com/teachable-machine-models/mobilenet_v2_weights_tf_dim_ordering_tf_kernels_0.35_224_no_top/model.json',
@@ -418,12 +431,18 @@
     threshold: 0.8,
     vibrate: true,
     beep: false,
+    augment: true,
     facing: 'environment',
     stream: null,
     capturing: null,
     lastCapture: 0,
     ema: null,
     hitId: null,
+    dataVersion: 0,     // steigt bei jeder Änderung der Bilder
+    head: null,         // trainiertes Netz (Gewichte als Float32Arrays)
+    training: false,
+    trainAbort: false,
+    trainAgain: false,
   };
 
   /* ---------- DOM ---------- */
@@ -437,6 +456,8 @@
   const finderMsg = $('#finderMsg');
   const statusEl = $('#status');
   const liveEl = $('#live');
+  const dockHint = $('#dockHint');
+  const trainProg = $('#trainProg');
   const thumbCanvas = document.createElement('canvas');
   thumbCanvas.width = thumbCanvas.height = THUMB_PX;
   const thumbCtx = thumbCanvas.getContext('2d');
@@ -487,8 +508,16 @@
     for (let i = 0; i < a.length; i++) s += a[i] * b[i];
     return s;
   }
+  function softmaxInPlace(z) {
+    let mx = -Infinity;
+    for (let i = 0; i < z.length; i++) if (z[i] > mx) mx = z[i];
+    let sum = 0;
+    for (let i = 0; i < z.length; i++) { z[i] = Math.exp(z[i] - mx); sum += z[i]; }
+    for (let i = 0; i < z.length; i++) z[i] /= sum || 1;
+    return z;
+  }
 
-  // Merkmalsvektor kompakt speichern: 8 Byte min/max + 1 Byte je Wert
+  // Merkmalsvektor kompakt: 8 Byte min/max + 1 Byte je Wert
   function bytesToB64(bytes) {
     let s = '';
     for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -502,7 +531,7 @@
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   }
-  function encodeVec(v) {
+  function encodeBytes(v) {
     let min = Infinity, max = -Infinity;
     for (let i = 0; i < v.length; i++) { if (v[i] < min) min = v[i]; if (v[i] > max) max = v[i]; }
     const range = (max - min) || 1;
@@ -511,17 +540,22 @@
     dv.setFloat32(0, min, true);
     dv.setFloat32(4, max, true);
     for (let i = 0; i < v.length; i++) buf[8 + i] = Math.round((v[i] - min) / range * 255);
-    return bytesToB64(buf);
+    return buf;
   }
-  function decodeVec(b64) {
-    const buf = b64ToBytes(b64);
-    const dv = new DataView(buf.buffer);
+  function decodeBytes(buf) {
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
     const min = dv.getFloat32(0, true);
     const max = dv.getFloat32(4, true);
     const range = (max - min) || 1;
     const v = new Float32Array(buf.length - 8);
     for (let i = 0; i < v.length; i++) v[i] = min + buf[8 + i] / 255 * range;
     return normalize(v);
+  }
+  function toBytes(x) {
+    if (typeof x === 'string') return b64ToBytes(x);
+    if (x instanceof Uint8Array) return x;
+    if (x instanceof ArrayBuffer) return new Uint8Array(x);
+    throw new Error('Merkmalsvektor unlesbar');
   }
 
   /* ---------- Klassen ---------- */
@@ -533,6 +567,14 @@
   }
   const findClass = (id) => state.classes.find((c) => c.id === id);
   const totalSamples = () => state.classes.reduce((n, c) => n + c.samples.length, 0);
+  const totalVariants = () => state.classes.reduce((n, c) => n + c.samples.reduce((m, s) => m + s.a.length, 0), 0);
+
+  // Bilder haben sich geändert: trainiertes Netz ist veraltet
+  function touchData() {
+    state.dataVersion++;
+    if (state.training) { state.trainAbort = true; trainProg.hidden = true; }
+    updateDockHint();
+  }
 
   function nextColor() {
     const used = new Set(state.classes.map((c) => c.color));
@@ -553,9 +595,12 @@
   }
 
   function removeClass(id) {
-    state.classes = state.classes.filter((c) => c.id !== id);
+    const c = findClass(id);
+    const had = c && c.samples.length;
+    state.classes = state.classes.filter((x) => x.id !== id);
     state.ema = null;
     renderClasses();
+    if (had) { touchData(); scheduleTrain(); }
     scheduleSave();
   }
 
@@ -565,6 +610,8 @@
     c.samples = [];
     state.ema = null;
     updateClassView(c, true);
+    touchData();
+    scheduleTrain();
     scheduleSave();
   }
 
@@ -682,6 +729,8 @@
   }
 
   function startCapture(c, btn) {
+    clearTimeout(trainTimer);
+    if (state.training) state.trainAbort = true;   // neues Training nach der Aufnahme
     state.capturing = c.id;
     state.lastCapture = 0;
     btn.classList.add('active');
@@ -696,6 +745,7 @@
       c.shot.btn.setAttribute('aria-pressed', 'false');
     }
     scheduleSave();
+    scheduleTrain();
   }
 
   function makeThumb() {
@@ -704,17 +754,18 @@
     return thumbCanvas.toDataURL('image/jpeg', 0.7);
   }
 
-  function addSample(c, e) {
+  function addSample(c, e, variants) {
     if (c.samples.length >= MAX_PER_CLASS) {
       stopCapture();
       toast('Maximal ' + MAX_PER_CLASS + ' Bilder pro Klasse. Leere die Klasse, um neu anzufangen.');
       return;
     }
-    c.samples.push({ e: e, t: makeThumb(), enc: null });
+    c.samples.push({ e, a: variants || [], t: makeThumb(), enc: null, aEnc: null });
     updateClassView(c);
+    touchData();
   }
 
-  /* ---------- Modell ---------- */
+  /* ---------- Bildmodell ---------- */
   async function loadModel() {
     await tf.ready();
     let lastErr = null;
@@ -744,18 +795,55 @@
     throw lastErr || new Error('Kein Modell verfügbar');
   }
 
-  function embedFrame() {
-    return tf.tidy(() => {
-      const img = tf.browser.fromPixels(video);
-      const [h, w] = img.shape;
-      const s = Math.min(h, w);
-      const crop = img.slice([Math.floor((h - s) / 2), Math.floor((w - s) / 2), 0], [s, s, 3]);
-      const x = tf.image.resizeBilinear(crop, [224, 224]).toFloat().div(127.5).sub(1).expandDims(0);
-      let f = state.model.net.predict(x);
-      if (f.rank === 4) f = f.mean([1, 2]);
-      f = f.reshape([-1]);
-      return f.div(f.norm().add(1e-8));
+  // Ausschnitte als normierte Boxen [y1, x1, y2, x2] im Kamerabild
+  function frameBoxes(w, h, withVariants) {
+    const s = Math.min(w, h);
+    const square = (frac, ox, oy) => {
+      const side = s * frac;
+      const cx = w / 2 + ox * (s - side) / 2;
+      const cy = h / 2 + oy * (s - side) / 2;
+      return [(cy - side / 2) / h, (cx - side / 2) / w, (cy + side / 2) / h, (cx + side / 2) / w];
+    };
+    const boxes = [square(1, 0, 0)];
+    if (withVariants) {
+      const r = () => Math.random() * 2 - 1;
+      boxes.push(square(1, 0, 0));                              // gespiegelt
+      boxes.push(square(0.72 + Math.random() * 0.16, r(), r())); // gezoomt, andere Helligkeit
+      boxes.push(square(0.82 + Math.random() * 0.12, r(), r())); // gezoomt, gespiegelt, anderer Kontrast
+    }
+    return boxes;
+  }
+
+  // Liefert [n, dim]: Zeile 0 = aktuelles Bild, weitere Zeilen = Varianten
+  function embedFrame(withVariants) {
+    return tf.tidy(() => embedPixels(tf.browser.fromPixels(video).toFloat().expandDims(0), withVariants));
+  }
+  // Einmal vorab durchrechnen, damit die erste Aufnahme nicht hängt
+  function warmUp() {
+    tf.tidy(() => {
+      const z = tf.zeros([1, 480, 640, 3]);
+      embedPixels(z, false).dataSync();
+      embedPixels(z, true).dataSync();
     });
+  }
+  function embedPixels(img, withVariants) {
+    const h = img.shape[1], w = img.shape[2];
+    const boxes = frameBoxes(w, h, withVariants);
+    let x = tf.image.cropAndResize(img, boxes, boxes.map(() => 0), [224, 224]);
+    if (withVariants) {
+      const parts = tf.split(x, boxes.length, 0);
+      const bright = 0.75 + Math.random() * 0.5;
+      const contrast = 0.7 + Math.random() * 0.6;
+      parts[1] = tf.image.flipLeftRight(parts[1]);
+      parts[2] = parts[2].mul(bright).clipByValue(0, 255);
+      const m = parts[3].mean();
+      parts[3] = tf.image.flipLeftRight(parts[3].sub(m).mul(contrast).add(m).clipByValue(0, 255));
+      x = tf.concat(parts, 0);
+    }
+    let f = state.model.net.predict(x.div(127.5).sub(1));
+    if (f.rank === 4) f = f.mean([1, 2]);
+    f = f.reshape([boxes.length, -1]);
+    return f.div(f.norm('euclidean', 1, true).add(1e-8));
   }
 
   async function initModel() {
@@ -765,9 +853,13 @@
       if (typeof tf === 'undefined') throw new Error('TensorFlow.js nicht geladen');
       tf.enableProdMode();
       state.model = await loadModel();
+      setStatus('Modell wird vorbereitet …');
+      await tf.nextFrame();
+      warmUp();
       checkStoredCompatibility();
       const slow = tf.getBackend() !== 'webgl' && tf.getBackend() !== 'webgpu';
       setStatus('Bereit. ' + state.model.name + ' läuft direkt auf diesem Gerät' + (slow ? ', ohne Grafikbeschleunigung und daher langsamer.' : '.'));
+      scheduleTrain(0);
     } catch (err) {
       console.error(err);
       state.modelFailed = true;
@@ -787,10 +879,158 @@
     }
     state.storedModelId = state.model.id;
     if (dropped) {
+      touchData();
       renderClasses();
       scheduleSave();
       toast('Das gespeicherte Training stammt von einem anderen Modell und wurde verworfen. Bitte neu aufnehmen.', 6000);
     }
+  }
+
+  /* ---------- Training des kleinen Netzes ---------- */
+  const headFresh = () => !!state.head && state.head.version === state.dataVersion &&
+    !!state.model && state.head.inDim === state.model.dim;
+
+  let trainTimer = null;
+  function scheduleTrain(delay = TRAIN_DELAY_MS) {
+    clearTimeout(trainTimer);
+    trainTimer = setTimeout(trainHead, delay);
+  }
+
+  async function trainHead() {
+    if (!state.model || state.capturing !== null || headFresh()) { updateDockHint(); return; }
+    if (state.training) { state.trainAbort = true; state.trainAgain = true; return; }
+    const active = state.classes.filter((c) => c.samples.length);
+    if (active.length < 2) { updateDockHint(); return; }
+
+    const version = state.dataVersion;
+    const dim = state.model.dim;
+    const scale = Math.sqrt(dim);   // normierte Vektoren auf handliche Größe bringen
+    const k = active.length;
+    let n = 0;
+    for (const c of active) for (const s of c.samples) n += 1 + s.a.length;
+    const xs = new Float32Array(n * dim);
+    const ys = new Int32Array(n);
+    const counts = new Array(k).fill(0);
+    let row = 0;
+    active.forEach((c, ci) => {
+      for (const s of c.samples) {
+        xs.set(s.e, row * dim); ys[row++] = ci; counts[ci]++;
+        for (const v of s.a) { xs.set(v, row * dim); ys[row++] = ci; counts[ci]++; }
+      }
+    });
+    // seltene Klassen stärker gewichten
+    const classWeight = {};
+    counts.forEach((cnt, ci) => { classWeight[ci] = n / (k * cnt); });
+
+    state.training = true;
+    state.trainAbort = false;
+    state.trainAgain = false;
+    setTrainProgress(0);
+    let model = null, opt = null, xT = null, yT = null;
+    try {
+      for (let i = 0; i < xs.length; i++) xs[i] *= scale;
+      xT = tf.tensor2d(xs, [n, dim]);
+      yT = tf.tidy(() => tf.oneHot(tf.tensor1d(ys, 'int32'), k).toFloat());
+      model = tf.sequential({ layers: [
+        tf.layers.dense({ inputShape: [dim], units: HIDDEN_UNITS, activation: 'relu' }),
+        tf.layers.dropout({ rate: 0.25 }),
+        tf.layers.dense({ units: k, activation: 'softmax' }),
+      ] });
+      opt = tf.train.adam(0.001);
+      model.compile({ optimizer: opt, loss: 'categoricalCrossentropy' });
+      const batchSize = n > 1500 ? 64 : 32;
+      const stepsPerEpoch = Math.ceil(n / batchSize);
+      const epochs = Math.max(10, Math.min(200, Math.round(TRAIN_STEPS / stepsPerEpoch)));
+      const uiEvery = Math.max(1, Math.round(epochs / 25));
+      await model.fit(xT, yT, {
+        epochs, batchSize, shuffle: true, classWeight,
+        callbacks: {
+          onEpochEnd: async (ep) => {
+            if (state.trainAbort) { model.stopTraining = true; return; }
+            if ((ep + 1) % uiEvery === 0) {
+              setTrainProgress((ep + 1) / epochs);
+              await tf.nextFrame();
+            }
+          },
+        },
+      });
+      if (!state.trainAbort && version === state.dataVersion) {
+        const [W1, b1, W2, b2] = model.getWeights().map((w) => w.dataSync().slice());
+        state.head = { version, classIds: active.map((c) => c.id), W1, b1, W2, b2, inDim: dim, units: HIDDEN_UNITS, k, scale };
+        state.ema = null;
+      }
+    } catch (err) {
+      console.error('Training fehlgeschlagen', err);
+      toast('Das Training ist fehlgeschlagen. Die Seite erkennt weiter per Bildvergleich.', 5000);
+    } finally {
+      if (xT) xT.dispose();
+      if (yT) yT.dispose();
+      if (model) model.dispose();
+      if (opt) opt.dispose();
+      state.training = false;
+      setTrainProgress(null);
+      if ((state.trainAgain || version !== state.dataVersion) && state.capturing === null) scheduleTrain(300);
+    }
+  }
+
+  // Netz direkt in JavaScript auswerten (schnell, kein Warten auf die Grafikkarte)
+  function predictHead(e) {
+    const { W1, b1, W2, b2, inDim, units, k, classIds, scale } = state.head;
+    const h = new Float32Array(units);
+    h.set(b1);
+    for (let i = 0; i < inDim; i++) {
+      const x = e[i] * scale;
+      if (x === 0) continue;
+      const off = i * units;
+      for (let j = 0; j < units; j++) h[j] += x * W1[off + j];
+    }
+    const z = new Float32Array(k);
+    for (let c = 0; c < k; c++) {
+      let s = b2[c];
+      for (let j = 0; j < units; j++) if (h[j] > 0) s += h[j] * W2[j * k + c];
+      z[c] = s;
+    }
+    softmaxInPlace(z);
+    return state.classes.map((c) => { const i = classIds.indexOf(c.id); return i < 0 ? 0 : z[i]; });
+  }
+
+  // Bildvergleich: Mittel der 3 ähnlichsten Beispiele je Klasse (inklusive Varianten)
+  function predictKnn(e) {
+    const scores = state.classes.map((c) => {
+      if (!c.samples.length) return null;
+      let a = -2, b = -2, d = -2, cnt = 0;
+      const consider = (v) => {
+        const sim = dot(e, v);
+        cnt++;
+        if (sim > a) { d = b; b = a; a = sim; }
+        else if (sim > b) { d = b; b = sim; }
+        else if (sim > d) { d = sim; }
+      };
+      for (const s of c.samples) { consider(s.e); for (const v of s.a) consider(v); }
+      const k = Math.min(3, cnt);
+      return (a + (k > 1 ? b : 0) + (k > 2 ? d : 0)) / k;
+    });
+    let mx = -Infinity;
+    for (const s of scores) if (s !== null && s > mx) mx = s;
+    const ex = scores.map((s) => (s === null ? 0 : Math.exp((s - mx) / SOFTMAX_T)));
+    const sum = ex.reduce((x, y) => x + y, 0) || 1;
+    return ex.map((v) => v / sum);
+  }
+
+  function setTrainProgress(p) {
+    const show = p !== null && !state.trainAbort;
+    trainProg.hidden = !show;
+    if (show) trainProg.firstElementChild.style.width = Math.round(p * 100) + '%';
+    updateDockHint(p);
+  }
+  function updateDockHint(p = null) {
+    let text;
+    const active = state.training && !state.trainAbort;
+    if (active && p) text = 'Netz wird trainiert … ' + pct(p);
+    else if (active) text = 'Netz wird trainiert …';
+    else if (headFresh()) text = 'Trainiert. Für mehr Bilder Knopf gedrückt halten.';
+    else text = 'Knopf gedrückt halten, um Bilder aufzunehmen.';
+    if (dockHint.textContent !== text) dockHint.textContent = text;
   }
 
   /* ---------- Erkennung ---------- */
@@ -808,26 +1048,7 @@
       return;
     }
 
-    // Ähnlichkeit je Klasse: Mittel der 3 ähnlichsten Beispielbilder
-    const scores = state.classes.map((c) => {
-      const n = c.samples.length;
-      if (!n) return null;
-      let a = -2, b = -2, d = -2;
-      for (const s of c.samples) {
-        const sim = dot(e, s.e);
-        if (sim > a) { d = b; b = a; a = sim; }
-        else if (sim > b) { d = b; b = sim; }
-        else if (sim > d) { d = sim; }
-      }
-      const k = Math.min(3, n);
-      return (a + (k > 1 ? b : 0) + (k > 2 ? d : 0)) / k;
-    });
-    let mx = -Infinity;
-    for (const s of scores) if (s !== null && s > mx) mx = s;
-    const ex = scores.map((s) => (s === null ? 0 : Math.exp((s - mx) / SOFTMAX_T)));
-    const sum = ex.reduce((x, y) => x + y, 0) || 1;
-    const p = ex.map((v) => v / sum);
-
+    const p = headFresh() ? predictHead(e) : predictKnn(e);
     if (!state.ema || state.ema.length !== p.length) state.ema = p.slice();
     else state.ema = state.ema.map((v, i) => v * EMA_KEEP + p[i] * (1 - EMA_KEEP));
     const q = state.ema;
@@ -935,19 +1156,23 @@
     if (busy || !state.model || !cameraReady() || document.hidden) return;
     busy = true;
     try {
-      const t = embedFrame();
-      const e = await t.data();
-      t.dispose();
       const c = state.capturing !== null ? findClass(state.capturing) : null;
-      if (c) {
-        const now = performance.now();
-        if (now - state.lastCapture >= CAPTURE_INTERVAL_MS) {
-          state.lastCapture = now;
-          addSample(c, e);
-        }
+      const now = performance.now();
+      const doCapture = !!c && now - state.lastCapture >= CAPTURE_INTERVAL_MS;
+      const t = embedFrame(doCapture && state.augment);
+      const [n, dim] = t.shape;
+      const all = await t.data();
+      t.dispose();
+      const e = all.slice(0, dim);
+      // Bild zählt auch, wenn der Knopf während der Berechnung losgelassen wurde
+      if (doCapture && findClass(c.id)) {
+        state.lastCapture = now;
+        const variants = [];
+        for (let i = 1; i < n; i++) variants.push(all.slice(i * dim, (i + 1) * dim));
+        addSample(c, e, variants);
       }
       classify(e);
-      if (c && state.capturing !== null) {
+      if (c && state.capturing === c.id) {
         finder.style.setProperty('--hit', c.color);
         setReadout('rec', 'Aufnahme', c.name + ': ' + fmtInt(c.samples.length) + ' Bilder', '<span class="rec-dot"></span>Aufnahme');
       }
@@ -986,7 +1211,8 @@
       state.stream = stream;
       video.srcObject = stream;
       await video.play().catch(() => {});
-      const settings = stream.getVideoTracks()[0].getSettings ? stream.getVideoTracks()[0].getSettings() : {};
+      const track = stream.getVideoTracks()[0];
+      const settings = track.getSettings ? track.getSettings() : {};
       const mirror = settings.facingMode ? settings.facingMode === 'user' : state.facing === 'user';
       finder.classList.toggle('mirror', mirror);
       startBtn.hidden = true;
@@ -1026,19 +1252,57 @@
     } catch (_) { wakeLock = null; }
   }
 
-  /* ---------- Speichern, Export, Import ---------- */
-  function serialize() {
+  /* ---------- Speicher (IndexedDB) ---------- */
+  let dbPromise = null;
+  function db() {
+    if (!dbPromise) {
+      dbPromise = new Promise((resolve, reject) => {
+        const rq = indexedDB.open(DB_NAME, 1);
+        rq.onupgradeneeded = () => rq.result.createObjectStore(DB_STORE);
+        rq.onsuccess = () => resolve(rq.result);
+        rq.onerror = () => reject(rq.error);
+      });
+      dbPromise.catch(() => { dbPromise = null; });
+    }
+    return dbPromise;
+  }
+  async function idbGet(key) {
+    const d = await db();
+    return new Promise((resolve, reject) => {
+      const rq = d.transaction(DB_STORE, 'readonly').objectStore(DB_STORE).get(key);
+      rq.onsuccess = () => resolve(rq.result);
+      rq.onerror = () => reject(rq.error);
+    });
+  }
+  async function idbSet(key, value) {
+    const d = await db();
+    return new Promise((resolve, reject) => {
+      const tx = d.transaction(DB_STORE, 'readwrite');
+      tx.objectStore(DB_STORE).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  function ensureEncoded(s) {
+    if (!s.enc) s.enc = encodeBytes(s.e);
+    if (!s.aEnc) s.aEnc = s.a.map(encodeBytes);
+  }
+  // forExport: Base64-Text für die JSON-Datei, sonst Bytes für IndexedDB
+  function serialize(forExport) {
+    const conv = forExport ? bytesToB64 : (b) => b;
     return {
       app: 'objekt-trainer',
-      v: 1,
+      v: 2,
       model: state.model ? state.model.id : state.storedModelId,
       savedAt: new Date().toISOString(),
-      settings: { threshold: state.threshold, vibrate: state.vibrate, beep: state.beep },
+      settings: { threshold: state.threshold, vibrate: state.vibrate, beep: state.beep, augment: state.augment },
       classes: state.classes.map((c) => ({
         id: c.id, name: c.name, color: c.color, on: c.on, bg: !!c.bg,
         samples: c.samples.map((s) => {
-          if (!s.enc) s.enc = encodeVec(s.e);
-          return { e: s.enc, t: s.t };
+          ensureEncoded(s);
+          return { e: conv(s.enc), a: s.aEnc.map(conv), t: s.t };
         }),
       })),
     };
@@ -1054,61 +1318,95 @@
         color: /^#[0-9a-f]{6}$/i.test(c.color) ? c.color : fallback.c,
         on: /^#[0-9a-f]{6}$/i.test(c.on) ? c.on : fallback.on,
         bg: !!c.bg,
-        samples: (Array.isArray(c.samples) ? c.samples : []).map((s) => ({
-          e: decodeVec(s.e),
-          t: typeof s.t === 'string' && s.t.startsWith('data:image/') ? s.t : '',
-          enc: s.e,
-        })),
+        samples: (Array.isArray(c.samples) ? c.samples : []).map((s) => {
+          const enc = toBytes(s.e);
+          const aEnc = (Array.isArray(s.a) ? s.a : []).map(toBytes);
+          return {
+            e: decodeBytes(enc),
+            a: aEnc.map(decodeBytes),
+            t: typeof s.t === 'string' && s.t.startsWith('data:image/') ? s.t : '',
+            enc, aEnc,
+          };
+        }),
       };
     });
     if (classes.length < 2) throw new Error('Zu wenige Klassen');
     state.classes = classes;
     state.storedModelId = data.model || null;
     if (data.settings) {
-      if (typeof data.settings.threshold === 'number') state.threshold = Math.min(0.99, Math.max(0.5, data.settings.threshold));
-      if (typeof data.settings.vibrate === 'boolean') state.vibrate = data.settings.vibrate;
-      if (typeof data.settings.beep === 'boolean') state.beep = data.settings.beep;
+      const st = data.settings;
+      if (typeof st.threshold === 'number') state.threshold = Math.min(0.99, Math.max(0.5, st.threshold));
+      if (typeof st.vibrate === 'boolean') state.vibrate = st.vibrate;
+      if (typeof st.beep === 'boolean') state.beep = st.beep;
+      if (typeof st.augment === 'boolean') state.augment = st.augment;
     }
     state.ema = null;
     state.hitId = null;
+    state.head = null;
+    touchData();
   }
 
-  function loadStored() {
+  async function loadStored() {
     try {
-      const raw = localStorage.getItem(STORE_KEY);
-      if (raw) { applyData(JSON.parse(raw)); showStorageInfo(raw.length); return; }
+      const data = await idbGet(DB_KEY);
+      if (data) { applyData(data); return; }
     } catch (err) {
       console.warn('Gespeichertes Training nicht lesbar', err);
+    }
+    // Training aus der Vorversion (localStorage) übernehmen
+    try {
+      const raw = localStorage.getItem(LEGACY_KEY);
+      if (raw) {
+        applyData(JSON.parse(raw));
+        if (await save()) localStorage.removeItem(LEGACY_KEY);
+        return;
+      }
+    } catch (err) {
+      console.warn('Altes Training nicht lesbar', err);
     }
     state.classes = defaultClasses();
   }
 
   let saveTimer = null;
+  let persistAsked = false;
   function scheduleSave() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(save, 700);
   }
-  function save() {
+  async function save() {
     clearTimeout(saveTimer);
-    let json;
+    saveTimer = null;
     try {
-      json = JSON.stringify(serialize());
-      localStorage.setItem(STORE_KEY, json);
-      showStorageInfo(json.length);
+      await idbSet(DB_KEY, serialize(false));
+      showStorageInfo();
+      if (!persistAsked && navigator.storage && navigator.storage.persist) {
+        persistAsked = true;
+        navigator.storage.persist().catch(() => {});
+      }
+      return true;
     } catch (err) {
       console.error(err);
-      toast('Speichern fehlgeschlagen: Der Browserspeicher ist voll. Exportiere das Training oder leere eine Klasse.', 6000);
+      toast('Speichern fehlgeschlagen. Exportiere das Training zur Sicherheit als Datei.', 6000);
+      return false;
     }
   }
-  function showStorageInfo(chars) {
-    const mb = chars / (1024 * 1024);
-    $('#storage').textContent = 'Gespeichert: ' + fmtInt(totalSamples()) + ' Bilder, etwa ' +
+  function showStorageInfo() {
+    let bytes = 0;
+    for (const c of state.classes) for (const s of c.samples) {
+      ensureEncoded(s);
+      bytes += s.enc.length + s.aEnc.reduce((n, b) => n + b.length, 0) + s.t.length;
+    }
+    const n = totalSamples(), v = totalVariants();
+    if (!n) { $('#storage').textContent = ''; return; }
+    const mb = bytes / (1024 * 1024);
+    $('#storage').textContent = 'Gespeichert: ' + fmtInt(n) + (n === 1 ? ' Bild' : ' Bilder') +
+      (v ? ' und ' + fmtInt(v) + ' Varianten' : '') + ', etwa ' +
       mb.toLocaleString('de-DE', { maximumFractionDigits: mb < 1 ? 2 : 1 }) + ' MB.';
   }
 
   function exportData() {
     if (!totalSamples()) { toast('Noch nichts zum Exportieren. Nimm zuerst Bilder auf.'); return; }
-    const json = JSON.stringify(serialize());
+    const json = JSON.stringify(serialize(true));
     const blob = new Blob([json], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -1133,7 +1431,8 @@
       checkStoredCompatibility();
       applySettingsUI();
       renderClasses();
-      save();
+      await save();
+      scheduleTrain(0);
       toast('Training importiert: ' + fmtInt(totalSamples()) + ' Bilder.');
     } catch (err) {
       console.error(err);
@@ -1146,6 +1445,8 @@
     state.classes = defaultClasses();
     state.ema = null;
     state.hitId = null;
+    state.head = null;
+    touchData();
     renderClasses();
     save();
     toast('Training gelöscht.');
@@ -1157,13 +1458,10 @@
     $('#thrOut').textContent = pct(state.threshold);
     $('#vib').checked = state.vibrate;
     $('#beep').checked = state.beep;
+    $('#aug').checked = state.augment;
   }
 
   /* ---------- Start ---------- */
-  loadStored();
-  applySettingsUI();
-  renderClasses();
-
   startBtn.addEventListener('click', startCamera);
   switchBtn.addEventListener('click', () => {
     state.facing = state.facing === 'environment' ? 'user' : 'environment';
@@ -1181,6 +1479,7 @@
     if (state.beep) { ensureAudio(); beep(); }
     scheduleSave();
   });
+  $('#aug').addEventListener('change', (e) => { state.augment = e.target.checked; scheduleSave(); });
   $('#exportBtn').addEventListener('click', exportData);
   $('#importInput').addEventListener('change', (e) => { importFile(e.target.files[0]); e.target.value = ''; });
   const resetBtn = $('#resetBtn');
@@ -1192,8 +1491,15 @@
   });
   window.addEventListener('pagehide', () => { if (saveTimer) save(); });
 
-  initModel();
-  requestAnimationFrame(tick);
+  (async () => {
+    await loadStored();
+    applySettingsUI();
+    renderClasses();
+    showStorageInfo();
+    updateDockHint();
+    initModel();
+    requestAnimationFrame(tick);
+  })();
 })();
 </script>
 </body>
