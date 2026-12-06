@@ -72,6 +72,7 @@
 
   /* Aufnahmeknöpfe direkt unter dem Kamerabild */
   .dock { padding: 10px 10px 8px; display: grid; gap: 7px; }
+  .shots:empty { display: none; }
   .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
   .shot {
     display: grid;
@@ -129,7 +130,7 @@
   /* Ecken wandern zum geschätzten Objektrahmen */
   .finder.has-box[data-state="hit"] .brackets {
     inset: var(--bt) var(--br) var(--bb) var(--bl);
-    transition: inset .14s linear;
+    transition: inset .1s linear;
   }
   .finder.has-box[data-state="hit"] .brackets i { border-width: 5px; }
   .finder[data-state="unknown"] .brackets i { border-color: rgba(255,255,255,.5); border-style: dashed; }
@@ -198,7 +199,8 @@
   }
 
   /* Live-Balken */
-  .bars { display: grid; gap: 10px; }
+  .bars { display: grid; gap: 10px; transition: opacity .2s; }
+  .bars.unknown { opacity: .35; }
   .bar {
     display: grid;
     grid-template-columns: 1fr auto;
@@ -273,6 +275,11 @@
   .check input { width: 20px; height: 20px; accent-color: var(--ink); }
   .hint { margin: 0; font-size: 14px; color: var(--muted); }
   .check-hint { margin: -2px 0 4px 30px; font-size: 13px; color: var(--muted); }
+  .setting.indent { margin: 0 0 4px 30px; }
+  .setting.indent[aria-disabled="true"] { opacity: .45; }
+  .sim-info { font-variant-numeric: tabular-nums; min-height: 1.4em; }
+  .cls .check { padding: 0; font-size: 14px; color: var(--muted); }
+  .cls .check input { width: 18px; height: 18px; }
   .btnrow { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .btn {
     display: inline-flex; align-items: center;
@@ -372,6 +379,15 @@
       <label class="check"><input type="checkbox" id="beep"> Ton bei Treffer</label>
       <label class="check"><input type="checkbox" id="aug" checked> Varianten beim Aufnehmen</label>
       <p class="check-hint">Speichert jedes Bild zusätzlich gespiegelt, gezoomt und mit anderer Helligkeit. So reichen weniger Aufnahmen. Schalte es aus, wenn links und rechts einen Unterschied machen, zum Beispiel bei Schrift.</p>
+      <label class="check"><input type="checkbox" id="unk" checked> Unbekanntes erkennen</label>
+      <p class="check-hint">Zeigt „Unbekannt“, wenn das Bild keiner deiner Aufnahmen ähnelt. Die Grenze stellt sich nach jedem Training selbst ein.</p>
+      <label class="setting indent" id="strictWrap">
+        <span class="setting-row"><span>Strenge</span><output id="strictOut">mittel</output></span>
+        <input type="range" id="strict" min="-10" max="10" step="1" value="0">
+      </label>
+      <p class="check-hint sim-info" id="simInfo"></p>
+      <label class="check"><input type="checkbox" id="box" checked> Rahmen um das Objekt</label>
+      <p class="check-hint">Erscheint bei einem Treffer, sobald das Netz trainiert ist. Er ist aus einem groben Raster geschätzt und nicht pixelgenau.</p>
     </div>
 
     <div class="box">
@@ -408,6 +424,9 @@
   const TRAIN_DELAY_MS = 600;
   const HIDDEN_UNITS = 100;
   const TRAIN_STEPS = 700;   // Rechenbudget fürs Training (Batches)
+  const FALLBACK_LIMIT = 0.5; // Ähnlichkeitsgrenze, solange keine Kalibrierung vorliegt
+  const BOX_THRESH = 0.4;    // Anteil des Maximums in der Aktivierungskarte
+  const BOX_KEEP = 0.4;      // Glättung des Rahmens
 
   const PALETTE = [
     { c: '#2D55D8', on: '#FFFFFF' },
@@ -439,6 +458,15 @@
     vibrate: true,
     beep: false,
     augment: true,
+    unknownOn: true,
+    strict: 0,          // -10 … +10, verschiebt die Unbekannt-Grenze
+    boxOn: true,
+    limits: {},         // Ähnlichkeitsgrenze je Klassen-ID
+    marginEma: null,
+    box: null,          // geglätteter Rahmen [x1, y1, x2, y2] im Quadrat 0…1
+    lastHidden: null,   // Aktivierungen der versteckten Schicht (für den Rahmen)
+    lastHeadProbs: null,
+    simInfoAt: 0,
     facing: 'environment',
     stream: null,
     capturing: null,
@@ -465,6 +493,7 @@
   const liveEl = $('#live');
   const dockHint = $('#dockHint');
   const trainProg = $('#trainProg');
+  const barsEl = $('#bars');
   const thumbCanvas = document.createElement('canvas');
   thumbCanvas.width = thumbCanvas.height = THUMB_PX;
   const thumbCtx = thumbCanvas.getContext('2d');
@@ -626,6 +655,8 @@
     const wrap = $('#shots');
     wrap.textContent = '';
     for (const c of state.classes) {
+      c.shot = null;
+      if (c.hideBtn) continue;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'shot';
@@ -659,7 +690,8 @@
           ${!c.bg && objCount > 1 ? '<button type="button" class="ghost del">Entfernen</button>' : ''}
         </div>
         ${c.bg ? '<p class="cls-note">Alles, was nicht erkannt werden soll. Löst nie einen Treffer aus.</p>' : ''}
-        <div class="cls-meta"><span class="cls-count"></span><div class="thumbs"></div></div>`;
+        <div class="cls-meta"><span class="cls-count"></span><div class="thumbs"></div></div>
+        <label class="check"><input type="checkbox" class="show-btn"> Aufnahmeknopf unter dem Kamerabild</label>`;
 
       const name = el.querySelector('.cls-name');
       name.value = c.name;
@@ -671,6 +703,16 @@
       });
       name.addEventListener('blur', () => { name.value = c.name; });
       name.addEventListener('keydown', (e) => { if (e.key === 'Enter') name.blur(); });
+
+      const showBtn = el.querySelector('.show-btn');
+      showBtn.checked = !c.hideBtn;
+      showBtn.addEventListener('change', () => {
+        if (state.capturing === c.id) stopCapture();
+        c.hideBtn = !showBtn.checked;
+        renderDock();
+        updateDockHint();
+        scheduleSave();
+      });
 
       const clearBtn = el.querySelector('.clear');
       clearBtn.addEventListener('click', () => {
@@ -793,11 +835,10 @@
           continue;
         }
       }
-      const dim = tf.tidy(() => {
-        const o = net.predict(tf.zeros([1, 224, 224, 3]));
-        return o.shape[o.shape.length - 1];
-      });
-      return { id: m.id, name: m.name, net, dim };
+      const shape = tf.tidy(() => net.predict(tf.zeros([1, 224, 224, 3])).shape);
+      const dim = shape[shape.length - 1];
+      const grid = shape.length === 4 ? [shape[1], shape[2]] : null;
+      return { id: m.id, name: m.name, net, dim, grid };
     }
     throw lastErr || new Error('Kein Modell verfügbar');
   }
@@ -822,8 +863,9 @@
   }
 
   // Liefert [n, dim]: Zeile 0 = aktuelles Bild, weitere Zeilen = Varianten
-  function embedFrame(withVariants) {
-    return tf.tidy(() => embedPixels(tf.browser.fromPixels(video).toFloat().expandDims(0), withVariants));
+  // Mit wantMap zusätzlich die Merkmalskarte des aktuellen Bildes: [Raster, dim]
+  function embedFrame(withVariants, wantMap) {
+    return tf.tidy(() => embedPixels(tf.browser.fromPixels(video).toFloat().expandDims(0), withVariants, wantMap));
   }
   // Einmal vorab durchrechnen, damit die erste Aufnahme nicht hängt
   function warmUp() {
@@ -831,9 +873,10 @@
       const z = tf.zeros([1, 480, 640, 3]);
       embedPixels(z, false).dataSync();
       embedPixels(z, true).dataSync();
+      if (state.model.grid) embedPixels(z, false, true)[1].dataSync();
     });
   }
-  function embedPixels(img, withVariants) {
+  function embedPixels(img, withVariants, wantMap = false) {
     const h = img.shape[1], w = img.shape[2];
     const boxes = frameBoxes(w, h, withVariants);
     let x = tf.image.cropAndResize(img, boxes, boxes.map(() => 0), [224, 224]);
@@ -848,9 +891,14 @@
       x = tf.concat(parts, 0);
     }
     let f = state.model.net.predict(x.div(127.5).sub(1));
-    if (f.rank === 4) f = f.mean([1, 2]);
+    let map = null;
+    if (f.rank === 4) {
+      if (wantMap) map = f.slice([0, 0, 0, 0], [1, -1, -1, -1]).reshape([f.shape[1] * f.shape[2], f.shape[3]]);
+      f = f.mean([1, 2]);
+    }
     f = f.reshape([boxes.length, -1]);
-    return f.div(f.norm('euclidean', 1, true).add(1e-8));
+    const emb = f.div(f.norm('euclidean', 1, true).add(1e-8));
+    return wantMap ? [emb, map] : emb;
   }
 
   async function initModel() {
@@ -908,6 +956,7 @@
     if (state.training) { state.trainAbort = true; state.trainAgain = true; return; }
     const active = state.classes.filter((c) => c.samples.length);
     if (active.length < 2) { updateDockHint(); return; }
+    computeLimits();
 
     const version = state.dataVersion;
     const dim = state.model.dim;
@@ -998,30 +1047,174 @@
       z[c] = s;
     }
     softmaxInPlace(z);
+    state.lastHidden = h;
+    state.lastHeadProbs = z;
     return state.classes.map((c) => { const i = classIds.indexOf(c.id); return i < 0 ? 0 : z[i]; });
   }
 
-  // Bildvergleich: Mittel der 3 ähnlichsten Beispiele je Klasse (inklusive Varianten)
-  function predictKnn(e) {
-    const scores = state.classes.map((c) => {
-      if (!c.samples.length) return null;
-      let a = -2, b = -2, d = -2, cnt = 0;
-      const consider = (v) => {
-        const sim = dot(e, v);
-        cnt++;
-        if (sim > a) { d = b; b = a; a = sim; }
-        else if (sim > b) { d = b; b = sim; }
-        else if (sim > d) { d = sim; }
-      };
-      for (const s of c.samples) { consider(s.e); for (const v of s.a) consider(v); }
-      const k = Math.min(3, cnt);
-      return (a + (k > 1 ? b : 0) + (k > 2 ? d : 0)) / k;
-    });
+  // Ähnlichkeit: Mittel der 3 ähnlichsten Aufnahmen (inklusive Varianten)
+  function top3Mean(e, samples, skip) {
+    let a = -2, b = -2, d = -2, cnt = 0;
+    const consider = (v) => {
+      const sim = dot(e, v);
+      cnt++;
+      if (sim > a) { d = b; b = a; a = sim; }
+      else if (sim > b) { d = b; b = sim; }
+      else if (sim > d) { d = sim; }
+    };
+    for (let j = 0; j < samples.length; j++) {
+      if (skip && skip(j)) continue;
+      const s = samples[j];
+      consider(s.e);
+      for (const v of s.a) consider(v);
+    }
+    if (!cnt) return null;
+    const k = Math.min(3, cnt);
+    return (a + (k > 1 ? b : 0) + (k > 2 ? d : 0)) / k;
+  }
+  function classSims(e) {
+    return state.classes.map((c) => (c.samples.length ? top3Mean(e, c.samples) : null));
+  }
+  // Bildvergleich als Wahrscheinlichkeiten (solange das Netz nicht trainiert ist)
+  function probsFromSims(sims) {
     let mx = -Infinity;
-    for (const s of scores) if (s !== null && s > mx) mx = s;
-    const ex = scores.map((s) => (s === null ? 0 : Math.exp((s - mx) / SOFTMAX_T)));
+    for (const s of sims) if (s !== null && s > mx) mx = s;
+    const ex = sims.map((s) => (s === null ? 0 : Math.exp((s - mx) / SOFTMAX_T)));
     const sum = ex.reduce((x, y) => x + y, 0) || 1;
     return ex.map((v) => v / sum);
+  }
+
+  // Wie ähnlich sind sich die Aufnahmen einer Klasse untereinander? Daraus folgt ihre
+  // Unbekannt-Grenze. Zeitlich direkt benachbarte Aufnahmen zählen nicht, sie sind fast gleich.
+  function computeLimits() {
+    const limits = {};
+    for (const c of state.classes) {
+      const n = c.samples.length;
+      if (n < 6) continue;
+      const gap = n > 24 ? 4 : 1;
+      const picks = Math.min(20, n);
+      const vals = [];
+      for (let p = 0; p < picks; p++) {
+        const i = Math.floor((p + 0.5) * n / picks);
+        const v = top3Mean(c.samples[i].e, c.samples, (j) => Math.abs(j - i) <= gap);
+        if (v !== null) vals.push(v);
+      }
+      if (vals.length < 3) continue;
+      vals.sort((x, y) => x - y);
+      const p10 = vals[Math.floor(vals.length * 0.1)];
+      limits[c.id] = Math.min(0.97, Math.max(0.3, p10 - 0.03));
+    }
+    state.limits = limits;
+  }
+  const limitFor = (c) => (state.limits[c.id] !== undefined ? state.limits[c.id] : FALLBACK_LIMIT) + state.strict * 0.01;
+
+  // Lage des Objekts schätzen: Wie stark spricht jede Rasterzelle der Merkmalskarte
+  // für diese Klasse und gegen die anderen? (Class Activation Map mit dem trainierten Netz)
+  function estimateBox(map, ci) {
+    const H = state.head, grid = state.model.grid;
+    if (!H || !state.lastHidden || !grid) return null;
+    const hc = H.classIds.indexOf(state.classes[ci].id);
+    if (hc < 0 || H.k < 2) return null;
+    const { W1, W2, units, k, inDim } = H;
+    const h = state.lastHidden, z = state.lastHeadProbs;
+    let rest = 0;
+    for (let o = 0; o < k; o++) if (o !== hc) rest += z[o];
+    const coef = new Float32Array(units);
+    for (let j = 0; j < units; j++) {
+      if (h[j] <= 0) continue;
+      let other = 0;
+      for (let o = 0; o < k; o++) if (o !== hc) other += (rest > 0 ? z[o] / rest : 1 / (k - 1)) * W2[j * k + o];
+      coef[j] = W2[j * k + hc] - other;
+    }
+    const v = new Float32Array(inDim);
+    for (let i = 0; i < inDim; i++) {
+      let s = 0;
+      const off = i * units;
+      for (let j = 0; j < units; j++) s += coef[j] * W1[off + j];
+      v[i] = s;
+    }
+    const [gh, gw] = grid;
+    const cells = gh * gw;
+    const cam = new Float32Array(cells);
+    let max = -Infinity;
+    for (let q = 0; q < cells; q++) {
+      let s = 0;
+      const off = q * inDim;
+      for (let i = 0; i < inDim; i++) s += v[i] * map[off + i];
+      cam[q] = s;
+      if (s > max) max = s;
+    }
+    if (!(max > 0)) return null;
+    // feineres Raster durch bilineare Interpolation
+    const R = 56;
+    const up = new Float32Array(R * R);
+    let best = 0;
+    for (let y = 0; y < R; y++) {
+      const gy = Math.min(gh - 1, Math.max(0, (y + 0.5) * gh / R - 0.5));
+      const y0 = Math.floor(gy), y1 = Math.min(gh - 1, y0 + 1), fy = gy - y0;
+      for (let x = 0; x < R; x++) {
+        const gx = Math.min(gw - 1, Math.max(0, (x + 0.5) * gw / R - 0.5));
+        const x0 = Math.floor(gx), x1 = Math.min(gw - 1, x0 + 1), fx = gx - x0;
+        const val = (cam[y0 * gw + x0] * (1 - fx) + cam[y0 * gw + x1] * fx) * (1 - fy) +
+                    (cam[y1 * gw + x0] * (1 - fx) + cam[y1 * gw + x1] * fx) * fy;
+        up[y * R + x] = val;
+        if (val > up[best]) best = y * R + x;
+      }
+    }
+    // zusammenhängende Fläche um das Maximum
+    const thr = up[best] * BOX_THRESH;
+    const seen = new Uint8Array(R * R);
+    const stack = [best];
+    seen[best] = 1;
+    let bx1 = R, by1 = R, bx2 = -1, by2 = -1;
+    while (stack.length) {
+      const p = stack.pop();
+      const px = p % R, py = (p - px) / R;
+      if (px < bx1) bx1 = px;
+      if (px > bx2) bx2 = px;
+      if (py < by1) by1 = py;
+      if (py > by2) by2 = py;
+      if (px > 0 && !seen[p - 1] && up[p - 1] >= thr) { seen[p - 1] = 1; stack.push(p - 1); }
+      if (px < R - 1 && !seen[p + 1] && up[p + 1] >= thr) { seen[p + 1] = 1; stack.push(p + 1); }
+      if (py > 0 && !seen[p - R] && up[p - R] >= thr) { seen[p - R] = 1; stack.push(p - R); }
+      if (py < R - 1 && !seen[p + R] && up[p + R] >= thr) { seen[p + R] = 1; stack.push(p + R); }
+    }
+    const pad = 0.03, minSize = 0.14;
+    const b = [bx1 / R - pad, by1 / R - pad, (bx2 + 1) / R + pad, (by2 + 1) / R + pad];
+    for (const [lo, hi] of [[0, 2], [1, 3]]) {
+      if (b[hi] - b[lo] < minSize) {
+        const mid = (b[lo] + b[hi]) / 2;
+        b[lo] = mid - minSize / 2;
+        b[hi] = mid + minSize / 2;
+      }
+    }
+    return b.map((x) => Math.min(1, Math.max(0, x)));
+  }
+
+  function updateBox(b) {
+    if (b) {
+      if (finder.classList.contains('mirror')) b = [1 - b[2], b[1], 1 - b[0], b[3]];
+      state.box = state.box ? state.box.map((v, i) => v * BOX_KEEP + b[i] * (1 - BOX_KEEP)) : b;
+      const [x1, y1, x2, y2] = state.box;
+      finder.style.setProperty('--bl', (x1 * 100).toFixed(1) + '%');
+      finder.style.setProperty('--bt', (y1 * 100).toFixed(1) + '%');
+      finder.style.setProperty('--br', ((1 - x2) * 100).toFixed(1) + '%');
+      finder.style.setProperty('--bb', ((1 - y2) * 100).toFixed(1) + '%');
+      finder.classList.add('has-box');
+    } else if (state.box) {
+      state.box = null;
+      finder.classList.remove('has-box');
+    }
+  }
+
+  function showSimInfo(info) {
+    const now = performance.now();
+    if (info && now - state.simInfoAt < 250) return;
+    state.simInfoAt = now;
+    const el = $('#simInfo');
+    const text = !info || !state.unknownOn ? '' :
+      'Gerade am ähnlichsten: ' + info.cls.name + ' mit ' + pct(Math.max(0, info.sim)) + ', Grenze ' + pct(info.limit) + '.';
+    if (el.textContent !== text) el.textContent = text;
   }
 
   function setTrainProgress(p) {
@@ -1035,18 +1228,23 @@
     const active = state.training && !state.trainAbort;
     if (active && p) text = 'Netz wird trainiert … ' + pct(p);
     else if (active) text = 'Netz wird trainiert …';
+    else if (state.classes.every((c) => c.hideBtn)) text = 'Alle Aufnahmeknöpfe sind ausgeblendet. Einblenden kannst du sie bei den Klassen.';
     else if (headFresh()) text = 'Trainiert. Für mehr Bilder Knopf gedrückt halten.';
     else text = 'Knopf gedrückt halten, um Bilder aufzunehmen.';
     if (dockHint.textContent !== text) dockHint.textContent = text;
   }
 
   /* ---------- Erkennung ---------- */
-  function classify(e) {
+  function classify(e, map) {
     const withData = state.classes.filter((c) => c.samples.length);
     if (withData.length < 2) {
       state.ema = null;
+      state.marginEma = null;
       setHit(null);
+      updateBox(null);
       renderBars(null);
+      barsEl.classList.remove('unknown');
+      showSimInfo(null);
       if (state.capturing === null) {
         const empty = state.classes.find((c) => !c.samples.length);
         setReadout('untrained', 'Noch nicht trainiert',
@@ -1055,7 +1253,9 @@
       return;
     }
 
-    const p = headFresh() ? predictHead(e) : predictKnn(e);
+    const sims = classSims(e);
+    const fresh = headFresh();
+    const p = fresh ? predictHead(e) : probsFromSims(sims);
     if (!state.ema || state.ema.length !== p.length) state.ema = p.slice();
     else state.ema = state.ema.map((v, i) => v * EMA_KEEP + p[i] * (1 - EMA_KEEP));
     const q = state.ema;
@@ -1063,13 +1263,38 @@
     let top = 0;
     for (let i = 1; i < q.length; i++) if (q[i] > q[top]) top = i;
     const cls = state.classes[top];
+
+    // Unbekannt: keine Klasse ist ähnlich genug (bezogen auf ihre eigene Grenze)
+    let bestI = -1, bestMargin = -Infinity;
+    sims.forEach((s, i) => {
+      if (s === null) return;
+      const m = s - limitFor(state.classes[i]);
+      if (m > bestMargin) { bestMargin = m; bestI = i; }
+    });
+    state.marginEma = state.marginEma === null ? bestMargin : state.marginEma * EMA_KEEP + bestMargin * (1 - EMA_KEEP);
+    const unknown = state.unknownOn && state.marginEma < 0;
+    showSimInfo(bestI >= 0 ? { cls: state.classes[bestI], sim: sims[bestI], limit: limitFor(state.classes[bestI]) } : null);
+
     const stillHit = state.hitId === cls.id && q[top] >= state.threshold - HYSTERESIS;
-    const hit = !cls.bg && (q[top] >= state.threshold || stillHit);
+    const hit = !unknown && !cls.bg && (q[top] >= state.threshold || stillHit);
 
     renderBars(q);
+    barsEl.classList.toggle('unknown', unknown);
     setHit(hit ? cls : null);
+
+    // Rahmen: kurze Aussetzer überbrücken, damit er nicht flackert
+    if (hit && map && fresh && state.boxOn) {
+      const b = estimateBox(map, top);
+      if (b) { state.boxMissAt = 0; updateBox(b); }
+      else if (!state.boxMissAt) state.boxMissAt = performance.now();
+      else if (performance.now() - state.boxMissAt > 400) updateBox(null);
+    } else if (!hit || !state.boxOn || !fresh) {
+      updateBox(null);
+    }
+
     if (state.capturing !== null) return;
-    if (hit) setReadout('hit', cls.name, pct(q[top]) + ' sicher');
+    if (unknown) setReadout('unknown', 'Unbekannt', 'Ähnelt keiner deiner Aufnahmen');
+    else if (hit) setReadout('hit', cls.name, pct(q[top]) + ' sicher');
     else if (cls.bg) setReadout('search', 'Nichts erkannt', cls.name + ' ' + pct(q[top]));
     else setReadout('search', 'Unsicher', 'Vielleicht ' + cls.name + ' (' + pct(q[top]) + ')');
   }
@@ -1166,10 +1391,14 @@
       const c = state.capturing !== null ? findClass(state.capturing) : null;
       const now = performance.now();
       const doCapture = !!c && now - state.lastCapture >= CAPTURE_INTERVAL_MS;
-      const t = embedFrame(doCapture && state.augment);
+      const wantMap = !c && state.boxOn && !!state.model.grid && headFresh();
+      const out = embedFrame(doCapture && state.augment, wantMap);
+      const t = wantMap ? out[0] : out;
       const [n, dim] = t.shape;
       const all = await t.data();
       t.dispose();
+      let map = null;
+      if (wantMap) { map = await out[1].data(); out[1].dispose(); }
       const e = all.slice(0, dim);
       // Bild zählt auch, wenn der Knopf während der Berechnung losgelassen wurde
       if (doCapture && findClass(c.id)) {
@@ -1178,7 +1407,7 @@
         for (let i = 1; i < n; i++) variants.push(all.slice(i * dim, (i + 1) * dim));
         addSample(c, e, variants);
       }
-      classify(e);
+      classify(e, map);
       if (c && state.capturing === c.id) {
         finder.style.setProperty('--hit', c.color);
         setReadout('rec', 'Aufnahme', c.name + ': ' + fmtInt(c.samples.length) + ' Bilder', '<span class="rec-dot"></span>Aufnahme');
@@ -1304,9 +1533,12 @@
       v: 2,
       model: state.model ? state.model.id : state.storedModelId,
       savedAt: new Date().toISOString(),
-      settings: { threshold: state.threshold, vibrate: state.vibrate, beep: state.beep, augment: state.augment },
+      settings: {
+        threshold: state.threshold, vibrate: state.vibrate, beep: state.beep, augment: state.augment,
+        unknownOn: state.unknownOn, strict: state.strict, boxOn: state.boxOn,
+      },
       classes: state.classes.map((c) => ({
-        id: c.id, name: c.name, color: c.color, on: c.on, bg: !!c.bg,
+        id: c.id, name: c.name, color: c.color, on: c.on, bg: !!c.bg, hideBtn: !!c.hideBtn,
         samples: c.samples.map((s) => {
           ensureEncoded(s);
           return { e: conv(s.enc), a: s.aEnc.map(conv), t: s.t };
@@ -1325,6 +1557,7 @@
         color: /^#[0-9a-f]{6}$/i.test(c.color) ? c.color : fallback.c,
         on: /^#[0-9a-f]{6}$/i.test(c.on) ? c.on : fallback.on,
         bg: !!c.bg,
+        hideBtn: !!c.hideBtn,
         samples: (Array.isArray(c.samples) ? c.samples : []).map((s) => {
           const enc = toBytes(s.e);
           const aEnc = (Array.isArray(s.a) ? s.a : []).map(toBytes);
@@ -1346,10 +1579,15 @@
       if (typeof st.vibrate === 'boolean') state.vibrate = st.vibrate;
       if (typeof st.beep === 'boolean') state.beep = st.beep;
       if (typeof st.augment === 'boolean') state.augment = st.augment;
+      if (typeof st.unknownOn === 'boolean') state.unknownOn = st.unknownOn;
+      if (typeof st.strict === 'number') state.strict = Math.min(10, Math.max(-10, Math.round(st.strict)));
+      if (typeof st.boxOn === 'boolean') state.boxOn = st.boxOn;
     }
     state.ema = null;
     state.hitId = null;
     state.head = null;
+    state.limits = {};
+    state.marginEma = null;
     touchData();
   }
 
@@ -1378,7 +1616,7 @@
   let persistAsked = false;
   function scheduleSave() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(save, 700);
+    saveTimer = setTimeout(save, 400);
   }
   async function save() {
     clearTimeout(saveTimer);
@@ -1453,6 +1691,8 @@
     state.ema = null;
     state.hitId = null;
     state.head = null;
+    state.limits = {};
+    state.marginEma = null;
     touchData();
     renderClasses();
     save();
@@ -1466,6 +1706,16 @@
     $('#vib').checked = state.vibrate;
     $('#beep').checked = state.beep;
     $('#aug').checked = state.augment;
+    $('#unk').checked = state.unknownOn;
+    $('#strict').value = state.strict;
+    $('#box').checked = state.boxOn;
+    updateStrictUI();
+  }
+  function updateStrictUI() {
+    const v = state.strict;
+    $('#strictOut').textContent = v < -3 ? 'locker' : v > 3 ? 'streng' : 'mittel';
+    $('#strict').disabled = !state.unknownOn;
+    $('#strictWrap').setAttribute('aria-disabled', String(!state.unknownOn));
   }
 
   /* ---------- Start ---------- */
@@ -1487,6 +1737,23 @@
     scheduleSave();
   });
   $('#aug').addEventListener('change', (e) => { state.augment = e.target.checked; scheduleSave(); });
+  $('#unk').addEventListener('change', (e) => {
+    state.unknownOn = e.target.checked;
+    state.marginEma = null;
+    updateStrictUI();
+    showSimInfo(null);
+    scheduleSave();
+  });
+  $('#strict').addEventListener('input', (e) => {
+    state.strict = Number(e.target.value);
+    updateStrictUI();
+    scheduleSave();
+  });
+  $('#box').addEventListener('change', (e) => {
+    state.boxOn = e.target.checked;
+    if (!state.boxOn) updateBox(null);
+    scheduleSave();
+  });
   $('#exportBtn').addEventListener('click', exportData);
   $('#importInput').addEventListener('change', (e) => { importFile(e.target.files[0]); e.target.value = ''; });
   const resetBtn = $('#resetBtn');
